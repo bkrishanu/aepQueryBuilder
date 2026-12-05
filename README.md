@@ -103,7 +103,9 @@ node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
 | `QUERY_PAGE_SIZE` | `100` | Rows per page in the results grid |
 | `QUERY_CURSOR_BATCH_SIZE` | `500` | Rows read from the database per cursor fetch |
 | `QUERY_USE_CURSOR` | `true` | `false` streams every statement over the simple query protocol instead of a cursor (Query Service never uses cursors) |
-| `QUERY_STATEMENT_TIMEOUT` | `240` | Seconds a statement may run before it is stopped and reported as *timed out*; the run continues with the next statement. `0` turns it off. Keep it below the host's function time limit. On plain PostgreSQL the statement is cancelled; on Query Service, which ignores cancels, the connection is closed, so the query may still finish on the server |
+| `QUERY_STATEMENT_TIMEOUT` | `240` | Seconds a statement may run before it is stopped and reported as *timed out*. `0` turns it off. On plain PostgreSQL the statement is cancelled and the run continues with the next statement. Query Service ignores cancels, so there the connection is closed instead: the rest of the run is skipped, and the query may still finish on the server |
+| `QUERY_RUN_TIMEOUT` | `280` | Seconds a whole run (all statements of one request) may take. When it is reached the running statement is stopped the same way and the rest are skipped. `0` turns it off. Keep it below the host's function time limit (300 s on Vercel by default), so a run of several slow statements is stopped cleanly instead of being cut off |
+| `RATE_LIMIT_REDIS_URL`, `RATE_LIMIT_REDIS_TOKEN` | — | A Redis database reachable over the Upstash REST API, to share the rate-limit counters between all server instances (see [Security](#security)). The variables Upstash and Vercel's Redis integration set (`UPSTASH_REDIS_REST_URL` / `_TOKEN`, `KV_REST_API_URL` / `_TOKEN`) work too. Without one, counters are per instance |
 | `LOG_REQUESTS` | `true` | One JSON line per API request on stdout (Vercel: the function's logs): method, path, status, duration, error code, sandbox, and for query runs the host, statement / row counts and SQL error codes. Never SQL text, error messages, request bodies or credentials. `false` turns it off |
 | `DIRECT_ALLOWED_HOSTS` | `*.platform-query.adobe.io` | Comma-separated hosts Direct Connection may reach. `*.example.com` matches subdomains; `*` allows any host |
 | `DIRECT_ALLOWED_PORTS` | `80,5432` | Ports Direct Connection may use |
@@ -129,6 +131,8 @@ Open **http://localhost:5173**.
 ## Connecting
 
 Use the toggle in the **Configuration** card to choose a mode. The mode can't be switched while connected — disconnect first. After a successful connection the card collapses to a one-line summary; use the chevron to expand it again.
+
+Reloading the page keeps the connection: the tab remembers its mode, sandbox and whether it was connected (in `sessionStorage`, never credentials). In AEP mode the sandboxes are loaded again and the same sandbox is reconnected while the credential session lasts; in Direct mode the page asks the backend whether the `aep_direct` cookie still holds the connection.
 
 ### Mode 1 — AEP API
 
@@ -358,7 +362,7 @@ All of this works on the rows already fetched — nothing re-runs the query.
 The icons on each result block act on the rows **as displayed** — visible columns only, with the active filters and sort, across every page:
 
 - **Copy** — tab-delimited text with headers; paste straight into Excel or Google Sheets.
-- **Download CSV** — RFC 4180 CSV with a header row (UTF-8 with BOM so Excel opens it correctly).
+- **Download CSV** — RFC 4180 CSV with a header row (UTF-8 with BOM so Excel opens it correctly). Text that a spreadsheet would run as a formula (starting with `=`, `+`, `-` or `@`) is prefixed with `'`; numbers are unchanged.
 - **Download JSON** — an array of row objects keyed by column name; nested values stay structured.
 
 Files are generated in the browser (`query-results-YYYYMMDD-HHMMSS.csv`); no data is sent anywhere.
@@ -383,9 +387,11 @@ A terminal-style panel at the bottom records every action with a millisecond tim
 |---------|------------------|
 | Config secrets in the browser | The config is posted once to `POST /api/session`, verified with Adobe IMS, encrypted with **AES-256-GCM** and returned as the `aep_session` cookie: **HttpOnly** (page scripts can't read it), **SameSite=Strict** (not sent cross-site), **Secure** over HTTPS, scoped to `/api`. Nothing is written to `sessionStorage` / `localStorage`; config left there by older versions is deleted on load. |
 | Secrets in requests | Credentials are sent once (config upload, or Direct **Connect**) and never again. AEP routes decrypt them from `aep_session`, Direct queries from `aep_direct` (same encryption and cookie flags), and ignore any credential fields a client sends. |
-| Direct Connection targets | Only hosts in `DIRECT_ALLOWED_HOSTS` (default `*.platform-query.adobe.io`) on `DIRECT_ALLOWED_PORTS`, and never one resolving to a private, loopback or link-local address — so the backend can't be used to reach internal services or scan ports. Checked at Connect and again for every query. |
-| Brute force | `POST /api/session` and `POST /api/connect/direct` allow 20 attempts per 15 minutes per IP (`429` after that). Counters are in memory, so on Vercel they are per function instance. |
+| Direct Connection targets | Only hosts in `DIRECT_ALLOWED_HOSTS` (default `*.platform-query.adobe.io`) on `DIRECT_ALLOWED_PORTS`, and never one resolving to a private, loopback or link-local address — so the backend can't be used to reach internal services or scan ports. Checked at Connect and again for every query. The connection goes to the IP address that was checked (the host name is still used for the TLS certificate check), so a DNS answer that changes between the check and the connection (DNS rebinding) can't redirect it. |
+| Brute force | `POST /api/session` and `POST /api/connect/direct` allow 20 attempts per 15 minutes per IP (`429` after that), each with its own counter. Counters are in memory — per function instance on Vercel — unless `RATE_LIMIT_REDIS_URL` / `_TOKEN` point at a shared Redis store, which makes the limit hold across every instance. The store keeps only a hash of the address; if it can't be reached, requests are let through and the error is logged. |
 | Cross-site requests | No CORS headers are sent, so other sites' scripts can't call the API or read its responses; cookies are `SameSite=Strict`. |
+| Page headers | Set by Vercel from `vercel.json`: a **Content-Security-Policy** that allows scripts, styles, fonts and requests from the app's own origin only (no inline scripts) and `frame-ancestors 'none'`, plus `X-Frame-Options: DENY`, so the app can't be framed by another site (clickjacking); `X-Content-Type-Options: nosniff`, a `Referrer-Policy` and a `Permissions-Policy`. API answers also carry `nosniff`, no-framing and `Cache-Control: no-store`. `npm run preview` serves the build with the same headers. |
+| Spreadsheet formulas in exports | **Download CSV** prefixes text starting with `=`, `+`, `-` or `@` with `'`, so query data can't run as a formula when the file is opened in Excel (CSV injection). Plain numbers such as `-5` are left as they are. |
 | TLS | Connections to Query Service verify its certificate; other hosts only with `PG_TLS_VERIFY=all`. |
 | Expiry and tampering | Sessions expire after 1 hour (checked inside the encrypted payload as well as by the cookie). Modified or expired cookies are rejected. **Forget** clears the cookie immediately. |
 | Browser storage | `localStorage` holds only non-sensitive state: the theme, query tabs (names + SQL), query history (SQL text, time, duration, row count, status) and Direct Connection profiles (host, port, database, user). Never query results, passwords, session data or tokens. |
@@ -404,7 +410,7 @@ cd frontend && npm test     # SQL formatting, statement splitting, cell values /
 
 No credentials or network access to Adobe are needed:
 
-- **`backend/test/`** loads `server.js` with Adobe's APIs replaced by a fake `axios` and talks to it over HTTP. `direct.test.js` runs against a small fake PostgreSQL server (`test/helpers/fake-postgres.js`) that speaks the wire protocol over TLS, so the real `pg` client, streaming, Cancel and the statement timeout are exercised end to end. Its certificate is generated with `openssl` when the tests start (on Windows the copy that ships with Git for Windows is used); without `openssl` those tests are skipped. `policy.test.js` resolves two public host names, so it needs DNS.
+- **`backend/test/`** loads `server.js` with Adobe's APIs replaced by a fake `axios` and talks to it over HTTP. `direct.test.js` runs against a small fake PostgreSQL server (`test/helpers/fake-postgres.js`) that speaks the wire protocol over TLS, so the real `pg` client, streaming, Cancel and the statement timeout are exercised end to end. Its certificate is generated with `openssl` when the tests start (on Windows the copy that ships with Git for Windows is used); without `openssl` those tests are skipped. `policy.test.js` resolves two public host names, so it needs DNS. `ratelimit.test.js` runs the shared rate-limit store against a fake Upstash REST server, and `runtimeout.test.js` checks `QUERY_RUN_TIMEOUT`.
 - **`frontend/test/`** tests the pure modules with Node's built-in runner.
 
 **CI.** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the backend tests and the frontend lint, tests and build on every push to `master` and on pull requests. Vercel deploys independently of it, so a red build still deploys — check the Actions tab after pushing.
@@ -463,8 +469,9 @@ Without a valid cookie these return `401 { "code": "SESSION_REQUIRED" }`.
 |--------|----------|------|--------|
 | `POST` | `/api/connect/direct` | `host`, `port`, `dbName`, `user`, `password` | Checks the host against the policy, verifies connectivity, sets the `aep_direct` cookie; `{ host, port, dbName, user, expiresAt }`. `403` for a host that isn't allowed |
 | `POST` | `/api/query/direct` | `queries` (array) or `query` — credentials come from the cookie | NDJSON stream — see [Query results](#query-results). Without a valid cookie: `401 { "code": "DIRECT_SESSION_REQUIRED" }` |
+| `GET` | `/api/connect/direct` | — | The connection in the `aep_direct` cookie, `{ host, port, dbName, user, expiresAt }` (never the password), or `401 DIRECT_SESSION_REQUIRED`. Used to restore the connection after a reload |
 | `DELETE` | `/api/connect/direct` | — | Clears the `aep_direct` cookie (`204`) |
-| `GET` | `/api/config` | — | `{ defaultPort, limits: { maxRows, pageSize, batchSize } }` |
+| `GET` | `/api/config` | — | `{ defaultPort, limits: { maxRows, pageSize, batchSize, statementTimeoutMs, runTimeoutMs } }` |
 | `POST` | `/api/query/cancel` | `token` (from `started`), `statement`, `startedAt` (from `statement`) | Postgres CancelRequest, plus a Query Service API cancel in AEP mode; `{ sent, api }` |
 
 ### Query results
@@ -548,15 +555,15 @@ aepQueryBuilder/
 │   │   ├── api.js               Shared API client + session-expiry signal
 │   │   └── index.css            Tailwind entry, theme tokens + dark palette, scrollbars, animations
 │   ├── test/                    Unit tests (node --test)
-│   ├── public/                  Logo and favicons
+│   ├── public/                  Logo, favicons, theme-init.js (theme before first paint)
 │   └── vite.config.js           Vite + Tailwind + /api dev proxy; libraries split into cacheable chunks
 ├── backend/
 │   ├── server.js                Entry point: middleware, /api/config, mounts the routes, listens
 │   ├── routes/                  session.js · aep.js (sandboxes, connect, query) · cancel.js · direct.js · explorer.js
-│   ├── lib/                     env · middleware (request log, rate limits) · session (sealed cookies) · aep (IMS,
+│   ├── lib/                     env · middleware (request log, headers, rate limits) · rateLimitStore (shared counters) · session (sealed cookies) · aep (IMS,
 │   │                            headers, errors) · pg (connections, execution, timeout) · directPolicy · queryRun (NDJSON)
 │   ├── test/                    API tests with fake Adobe APIs and a fake PostgreSQL server
-│   ├── .env.example             SESSION_SECRET template
+│   ├── .env.example             Settings template (SESSION_SECRET, limits, Direct policy, …)
 │   └── vercel.json              Backend function config
 ├── .github/workflows/ci.yml     CI: backend lint / tests, frontend lint / tests / build
 ├── docs/                        Requirement specs and change notes

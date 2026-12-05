@@ -1,4 +1,5 @@
 const { rateLimit } = require('express-rate-limit')
+const { sharedStore } = require('./rateLimitStore')
 
 // ─── request log ─────────────────────────────────────────────────────────────
 // One JSON line per API request on stdout (Vercel keeps it in the function's
@@ -33,20 +34,41 @@ function requestLog(req, res, next) {
   next()
 }
 
+// ─── response headers ────────────────────────────────────────────────────────
+// API answers are data, never pages: don't let a browser sniff them into HTML,
+// frame them, or cache them (they can hold query results or session details).
+// The page's own headers
+// (Content-Security-Policy, …) are set by Vercel from vercel.json.
+function apiHeaders(req, res, next) {
+  res.set({
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
+    'Referrer-Policy': 'no-referrer',
+    'Cache-Control': 'no-store',
+  })
+  next()
+}
+
 // ─── rate limits ─────────────────────────────────────────────────────────────
 // Routes that check credentials are limited per IP, so they can't be used to
-// try stolen API keys or guess database passwords at speed. Counters live in
-// memory: per process locally, per warm function instance on Vercel. Each route
-// gets its own counter (20 attempts per 15 minutes per IP).
-const credentialCheckLimit = () => rateLimit({
+// try stolen API keys or guess database passwords at speed. Each route gets its
+// own counter (20 attempts per 15 minutes per IP). Counters live in memory —
+// per process locally, per warm function instance on Vercel — unless a shared
+// Redis store is configured (see rateLimitStore.js), which makes the limit hold
+// across every instance. If that store can't be reached the request is let
+// through (express-rate-limit logs the error) rather than locking everyone out.
+const credentialCheckLimit = (name) => rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 20,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
+  store: sharedStore(name),
+  passOnStoreError: true,
   handler: (req, res, next, options) => res.status(options.statusCode).json({
     error: 'Too many attempts from this address — wait a few minutes and try again.',
     code: 'RATE_LIMITED',
   }),
 })
 
-module.exports = { requestLog, credentialCheckLimit }
+module.exports = { requestLog, apiHeaders, credentialCheckLimit }

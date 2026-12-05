@@ -34,7 +34,12 @@ class TargetNotAllowedError extends Error {
   constructor(message) { super(message); this.status = 403 }
 }
 
-/** Throws TargetNotAllowedError unless host:port may be reached by Direct Connection. */
+/**
+ * Throws TargetNotAllowedError unless host:port may be reached by Direct
+ * Connection. Returns the checked IP address to connect to (IPv4 preferred),
+ * so the connection can't be pointed somewhere else by a second DNS answer
+ * (DNS rebinding); null when DIRECT_ALLOW_PRIVATE skips the address check.
+ */
 async function assertDirectTarget(host, port) {
   const h = String(host || '').trim().toLowerCase().replace(/\.$/, '')
   if (!/^[a-z0-9.-]+$|^[0-9a-f:]+$/.test(h)) throw new TargetNotAllowedError('Invalid host name.')
@@ -45,7 +50,7 @@ async function assertDirectTarget(host, port) {
   if (!DIRECT_ALLOWED_PORTS.has(p)) {
     throw new TargetNotAllowedError(`Port ${p} is not allowed — use ${[...DIRECT_ALLOWED_PORTS].join(' or ')}.`)
   }
-  if (DIRECT_ALLOW_PRIVATE) return
+  if (DIRECT_ALLOW_PRIVATE) return null
   let addresses
   try {
     addresses = await dns.promises.lookup(h, { all: true, verbatim: true })
@@ -55,6 +60,7 @@ async function assertDirectTarget(host, port) {
   if (addresses.some(a => isPrivateAddress(a.address))) {
     throw new TargetNotAllowedError(`"${h}" resolves to a private or local address, which Direct Connection can't reach.`)
   }
+  return (addresses.find(a => a.family === 4) || addresses[0]).address
 }
 
 module.exports = { assertDirectTarget, TargetNotAllowedError, isPrivateAddress, DIRECT_ALLOWED_HOSTS }

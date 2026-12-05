@@ -26,11 +26,23 @@ const DatasetExplorer = lazy(() => import('./DatasetExplorer.jsx'))
 // ─── helpers ─────────────────────────────────────────────────────────────────
 const ts = () => new Date().toISOString().replace('T', ' ').slice(0, 23)
 
+// This tab's connection — mode, sandbox, whether it was connected — so a reload
+// can restore it (the credentials themselves stay in the HttpOnly cookies).
+const CONN_KEY = 'aep_conn'
+const readStoredConn = () => {
+  try {
+    const c = JSON.parse(sessionStorage.getItem(CONN_KEY) || '{}')
+    return c && typeof c === 'object' ? c : {}
+  } catch { return {} }
+}
+
 // ─── main app ─────────────────────────────────────────────────────────────────
 export default function App() {
   // ── connection mode ─────────────────────────────────────────────────────
   // 'aep' = use AEP API + sandbox flow  |  'direct' = manual DB credentials
-  const [connMode, setConnMode]           = useState('aep')
+  const restoreRef                        = useRef(null)
+  restoreRef.current ??= readStoredConn() // read once, before anything overwrites it
+  const [connMode, setConnMode]           = useState(() => (restoreRef.current.mode === 'direct' ? 'direct' : 'aep'))
 
   // AEP mode state
   // Non-secret summary of the server-side credential session ({ IMS_ORG, expiresAt }).
@@ -92,12 +104,28 @@ export default function App() {
     setLogs(prev => [...prev, { ts: ts(), level, message }])
   }, [])
 
-  // Restore state from sessionStorage on mount
+  // Restore state from sessionStorage on mount. A tab that was connected before
+  // a reload reconnects: AEP reloads the sandboxes and connects to the same one;
+  // Direct asks the server whether its cookie still holds the connection.
+  const restoredRef = useRef(false)
+  // runs once, on mount: the functions it calls only use state setters
+  /* oxlint-disable react-hooks/exhaustive-deps */
   useEffect(() => {
+    if (restoredRef.current) return // React runs mount effects twice in development
+    restoredRef.current = true
     // Older versions kept the full config (incl. CLIENT_SECRET) here — purge it.
     sessionStorage.removeItem('aep_config')
+    const stored = restoreRef.current
     api.get('/session')
-      .then(res => { setSession(res.data); setOrg(res.data.IMS_ORG || '') })
+      .then(async res => {
+        setSession(res.data)
+        setOrg(res.data.IMS_ORG || '')
+        if (stored.mode === 'direct' || !stored.sandbox) return
+        const list = await loadSandboxes()
+        if (!list?.some(sb => sb.name === stored.sandbox)) return
+        setSelectedSandbox(stored.sandbox)
+        if (stored.connected) await connectSandbox(stored.sandbox)
+      })
       .catch(() => { /* no active session */ })
     getServerConfig().then(cfg => { if (cfg?.defaultPort) setDefaultPort(String(cfg.defaultPort)) })
     const storedDirect = sessionStorage.getItem('direct_conn')
@@ -111,7 +139,28 @@ export default function App() {
         // password is intentionally NOT restored from storage
       } catch { /* ignore */ }
     }
+    if (stored.mode === 'direct' && stored.connected) {
+      api.get('/connect/direct')
+        .then(res => {
+          setDirectHost(res.data.host || '')
+          setDirectPort(res.data.port || '')
+          setDirectDb(res.data.dbName || '')
+          setDirectUser(res.data.user || '')
+          setConnStatus('connected')
+          setConfigCollapsed(true)
+          addLog('info', `Still connected to ${res.data.host}/${res.data.dbName} (restored after reload).`)
+        })
+        .catch(() => addLog('info', 'The Direct Connection from before the reload has expired — click Connect.'))
+    }
   }, [])
+  /* oxlint-enable react-hooks/exhaustive-deps */
+
+  // remember this tab's connection for the next reload (see readStoredConn)
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(CONN_KEY, JSON.stringify({ mode: connMode, sandbox: selectedSandbox, connected: connStatus === 'connected' }))
+    } catch { /* storage unavailable */ }
+  }, [connMode, selectedSandbox, connStatus])
 
   // ── config upload ────────────────────────────────────────────────────────
   const resetAepState = () => {
@@ -200,8 +249,13 @@ export default function App() {
   }, [connMode, addLog])
 
   // ── load sandboxes ───────────────────────────────────────────────────────
-  const handleLoadSandboxes = async () => {
+  const handleLoadSandboxes = () => {
     if (!session) { addLog('error', 'Upload a config file first.'); return }
+    loadSandboxes()
+  }
+
+  // Resolves to the sandbox list, or null when it could not be loaded.
+  const loadSandboxes = async () => {
     setLoadingSandboxes(true)
     setSandboxNotice(null)
     addLog('info', 'Fetching sandboxes…')
@@ -227,13 +281,15 @@ export default function App() {
       if (warnings.length) {
         setSandboxNotice({ tone: 'warn', title: 'Sandboxes loaded with warnings', message: warnings.join('\n') })
       }
+      return list
     } catch (err) {
       // the session-expired case is announced by the api interceptor
-      if (isSessionError(err.response?.status, err.response?.data)) return
+      if (isSessionError(err.response?.status, err.response?.data)) return null
       const msg = err.response?.data?.error || err.message
       const hint = err.response?.data?.hint
       setSandboxNotice({ tone: 'error', title: 'Could not load sandboxes', message: msg, hint })
       addLog('error', `Load sandboxes failed: ${msg.replace(/\s*\n\s*/g, ' ')}${hint ? ` ${hint}` : ''}`)
+      return null
     } finally {
       setLoadingSandboxes(false)
     }
@@ -292,9 +348,16 @@ export default function App() {
 
     // AEP mode
     if (!session || !selectedSandbox) { setConnecting(false); setConnStatus('idle'); return }
-    addLog('info', `Connecting to sandbox "${selectedSandbox}"…`)
+    await connectSandbox(selectedSandbox)
+  }
+
+  // AEP mode: connect to `sandbox` (the session cookie holds the credentials).
+  const connectSandbox = async (sandbox) => {
+    setConnecting(true)
+    setConnStatus('connecting')
+    addLog('info', `Connecting to sandbox "${sandbox}"…`)
     try {
-      const res = await api.post('/connect', { SANDBOX_NAME: selectedSandbox })
+      const res = await api.post('/connect', { SANDBOX_NAME: sandbox })
       setConnStatus('connected')
       setConfigCollapsed(true)
       addLog('info', `Connected. Host: ${res.data.host} · DB: ${res.data.dbName}`)
@@ -318,11 +381,23 @@ export default function App() {
   }
 
   // ── configuration card ───────────────────────────────────────────────────
-  const handleModeChange = (mode) => { setConnMode(mode); setConnStatus('idle') }
+  // Switching mode ends the current connection the way Disconnect does: running
+  // queries are cancelled and a Direct Connection's credential cookie is cleared.
+  const handleModeChange = (mode) => {
+    if (mode === connMode) return
+    if (connStatus === 'connected') handleDisconnect()
+    else cancelAllQueries()
+    setConnMode(mode)
+    setConnStatus('idle')
+  }
 
   const handleSandboxChange = (name) => {
+    if (connStatus === 'connected' && name !== selectedSandbox) {
+      cancelAllQueries()
+      setConnStatus('idle')
+      addLog('info', 'Sandbox changed — disconnected; running queries were cancelled.')
+    }
     setSelectedSandbox(name)
-    if (connStatus === 'connected') { setConnStatus('idle'); addLog('info', 'Sandbox changed — disconnected.') }
   }
 
   const configSubtitle = connStatus === 'connected'

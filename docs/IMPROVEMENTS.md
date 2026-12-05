@@ -316,6 +316,23 @@ Possible follow-ups, not yet scheduled: UI tests for the React components (the s
 was checked with a server render compared before / after and a scripted click-through,
 neither of which is in CI yet), and CI as a required check before Vercel deploys.
 
+### 6.1 Review fixes (2026-12-06)
+
+A second review of the code found these, all fixed:
+
+| Finding | Fix |
+|---|---|
+| Dataset Explorer kept paging Catalog after the browser left (it listened for the request's `close`, which fires as soon as the body is read) | Listens on the response; the Adobe calls in flight are aborted too |
+| A config too long for a browser cookie was "verified" but the cookie was silently dropped, so every call then reported an expired session | `POST /api/session` refuses it with a readable error (the check Direct Connection already had) |
+| Changing mode or sandbox didn't cancel running queries or clear the Direct cookie | Both now end the connection like **Disconnect** (the UI already locks them while connected, so this is defensive) |
+| No clickjacking protection or Content-Security-Policy | Security headers in `vercel.json` (CSP without inline scripts, `frame-ancestors 'none'`, `X-Frame-Options`, …); the inline theme script moved to `public/theme-init.js`; API answers get `nosniff` / no-framing / `no-store` |
+| CSV export could carry spreadsheet formulas | Formula-looking text is prefixed with `'` (numbers unchanged) |
+| Query Service cancel picked the newest query with the same SQL, which could be a colleague's | Picks the one created closest to this run's start |
+| Direct Connection checked the DNS answer, then connected by name (DNS rebinding window) | Connects to the checked IP; TLS still verifies the host name |
+| Rate-limit counters per function instance | Optional shared Redis store (`RATE_LIMIT_REDIS_URL` / `_TOKEN`) |
+| A run of several slow statements could outlast Vercel's function limit | `QUERY_RUN_TIMEOUT` (280 s) caps a whole run |
+| After a reload, AEP mode needed Load Sandboxes and Connect again | The tab's mode, sandbox and connection come back; Direct asks `GET /api/connect/direct` |
+
 **Not planned (decided 2026-12-06):** the remaining features — §4.3 saved queries, §4.5 autocomplete,
 §4.6 Direct explorer, §4.11 charts, the rest of §4.13 shortcuts — and the dataset metadata columns in
 [SYSTEM_DATASET.md](SYSTEM_DATASET.md) §4. Their write-ups are kept for reference.

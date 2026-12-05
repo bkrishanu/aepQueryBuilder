@@ -80,15 +80,15 @@ function toExplorerDataset(id, ds) {
 }
 
 /** Fetch merge policies by id (bounded concurrency) → { id: { name, default, isActiveOnEdge } | { error } }. */
-async function fetchMergePolicies(ids, ctx) {
+async function fetchMergePolicies(ids, ctx, signal) {
   const out = {}
   const queue = [...ids]
   const worker = async () => {
-    for (let id; (id = queue.shift()) !== undefined;) {
+    for (let id; !signal?.aborted && (id = queue.shift()) !== undefined;) {
       try {
         const r = await axios.get(
           `https://platform.adobe.io/data/core/ups/config/mergePolicies/${encodeURIComponent(id)}`,
-          { headers: { Accept: 'application/json', ...aepHeaders(ctx) } }
+          { headers: { Accept: 'application/json', ...aepHeaders(ctx) }, signal }
         )
         out[id] = { name: r.data?.name || id, default: r.data?.default === true, isActiveOnEdge: r.data?.isActiveOnEdge === true }
       } catch (err) {
@@ -186,22 +186,28 @@ router.post('/api/datasets', requireSession, async (req, res) => {
 
   res.status(200)
   res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8')
-  res.setHeader('Cache-Control', 'no-cache')
+  res.setHeader('Cache-Control', 'no-store')
   res.setHeader('X-Accel-Buffering', 'no')
   const send = (obj) => res.write(JSON.stringify(obj) + '\n')
 
-  let aborted = false
-  req.on('close', () => { aborted = true })
+  // the browser went away (explorer closed, sandbox switched, page reloaded):
+  // stop paging. `req` closes as soon as its body has been read, so the
+  // response is what tells a dropped connection apart from a finished one.
+  const ac = new AbortController()
+  if (res.destroyed) ac.abort()
+  res.on('close', () => { if (!res.writableEnded) ac.abort() })
+  const { signal } = ac
 
   const seen = new Set()
   const requestedPolicies = new Set(Array.isArray(knownMergePolicyIds) ? knownMergePolicyIds : [])
   let total = 0
   try {
-    for (let page = 0; page < CATALOG_MAX_PAGES && !aborted; page++) {
+    for (let page = 0; page < CATALOG_MAX_PAGES && !signal.aborted; page++) {
       const start = page * CATALOG_PAGE_SIZE
       const r = await axios.get('https://platform.adobe.io/data/foundation/catalog/dataSets', {
         params: { limit: CATALOG_PAGE_SIZE, start },
         headers: { Accept: 'application/json', ...aepHeaders({ token, API_KEY, IMS_ORG, SANDBOX_NAME }) },
+        signal,
       })
       const entries = Object.entries(r.data || {})
       if (entries.length === 0) break
@@ -222,14 +228,15 @@ router.post('/api/datasets', requireSession, async (req, res) => {
 
       const newPolicyIds = [...new Set(datasets.map(d => d.mergePolicyId).filter(Boolean))]
         .filter(id => !requestedPolicies.has(id))
-      if (newPolicyIds.length && !aborted) {
+      if (newPolicyIds.length && !signal.aborted) {
         newPolicyIds.forEach(id => requestedPolicies.add(id))
-        const policies = await fetchMergePolicies(newPolicyIds, { token, API_KEY, IMS_ORG, SANDBOX_NAME })
+        const policies = await fetchMergePolicies(newPolicyIds, { token, API_KEY, IMS_ORG, SANDBOX_NAME }, signal)
         send({ type: 'mergePolicies', policies })
       }
     }
-    send({ type: 'done', scanned: seen.size, total })
+    if (!signal.aborted) send({ type: 'done', scanned: seen.size, total })
   } catch (err) {
+    if (signal.aborted) return res.end()
     const msg = adobeErrorMessage(err)
     send({ type: 'error', error: msg })
   }

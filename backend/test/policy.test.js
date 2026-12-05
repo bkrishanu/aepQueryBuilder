@@ -9,7 +9,7 @@ const connects = []
 class FakeClient {
   constructor(cfg) { this.cfg = cfg; this.processID = 1; this.secretKey = 2 }
   on() {}
-  async connect() { connects.push({ host: this.cfg.host, port: this.cfg.port, tlsVerify: this.cfg.ssl?.rejectUnauthorized }) }
+  async connect() { connects.push({ host: this.cfg.host, port: this.cfg.port, tlsVerify: this.cfg.ssl?.rejectUnauthorized, servername: this.cfg.ssl?.servername }) }
   async end() {}
 }
 
@@ -62,12 +62,28 @@ test('an allowed host reaches the driver; TLS is verified for adobe.io only', as
   assert.equal(connects.at(-1).tlsVerify, true)
 })
 
+test('connects to the address the policy checked, with the host name kept for TLS (no DNS rebinding)', async () => {
+  const r = await connectDirect('example.com', '5432')
+  assert.equal(r.status, 200, r.text)
+  const { host, servername } = connects.at(-1)
+  assert.ok(require('net').isIP(host), `connected to "${host}", not an IP address`)
+  assert.equal(servername, 'example.com')
+})
+
 test('no CORS headers are sent to other origins', async () => {
   const res = await fetch(`${api.base}/session`, {
     method: 'OPTIONS',
     headers: { Origin: 'https://evil.example', 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type' },
   })
   assert.equal(res.headers.get('access-control-allow-origin'), null)
+})
+
+test('API answers carry nosniff, no-framing and no-store headers', async () => {
+  const res = await fetch(`${api.base}/config`)
+  assert.equal(res.headers.get('x-content-type-options'), 'nosniff')
+  assert.equal(res.headers.get('x-frame-options'), 'DENY')
+  assert.match(res.headers.get('content-security-policy'), /frame-ancestors 'none'/)
+  assert.equal(res.headers.get('cache-control'), 'no-store')
 })
 
 test('connect/direct is rate limited at 20 attempts per window', async () => {

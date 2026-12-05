@@ -33,20 +33,24 @@ const QUERY_LIMITS = {
   maxRows:   envInt('QUERY_MAX_ROWS', 10000),
   pageSize:  envInt('QUERY_PAGE_SIZE', 100),
   batchSize: envInt('QUERY_CURSOR_BATCH_SIZE', 500),
-  statementTimeoutMs: statementTimeoutMs(),
+  statementTimeoutMs: secondsSetting('QUERY_STATEMENT_TIMEOUT', 240),
+  runTimeoutMs: secondsSetting('QUERY_RUN_TIMEOUT', 280),
 }
 
 /**
  * QUERY_STATEMENT_TIMEOUT (seconds, default 240; 0 turns it off): a statement
  * still running after this long is cancelled and reported as timed out, and the
- * run continues with the next statement. Keep it below the host's function
- * time limit, so the query is stopped cleanly instead of left running when the
- * function is killed.
+ * run continues with the next statement.
+ * QUERY_RUN_TIMEOUT (seconds, default 280; 0 turns it off): the time a whole run
+ * (every statement of one request) may take. The statement running when it is
+ * reached is stopped the same way and the rest are skipped. Keep it below the
+ * host's function time limit (300 s on Vercel by default), so a run of several
+ * slow statements is stopped cleanly instead of cut off when the function is killed.
  */
-function statementTimeoutMs() {
-  const raw = (process.env.QUERY_STATEMENT_TIMEOUT || '').trim()
+function secondsSetting(name, fallback) {
+  const raw = (process.env[name] || '').trim()
   if (raw === '0') return 0
-  return envInt('QUERY_STATEMENT_TIMEOUT', 240) * 1000
+  return envInt(name, fallback) * 1000
 }
 // After a timeout's CancelRequest, how long to wait before dropping the connection.
 const TIMEOUT_GRACE_MS = 10000
@@ -68,7 +72,7 @@ class QueryCancelledError extends Error {
  * for the main connection, with a plaintext fallback. Resolves true once the
  * packet has been written (the protocol sends no reply), false on failure.
  */
-function sendCancelRequest({ host, port }, processID, secretKey) {
+function sendCancelRequest({ host, address, port }, processID, secretKey) {
   const packet = Buffer.alloc(16)
   packet.writeInt32BE(16, 0)
   packet.writeInt32BE(80877102, 4) // CancelRequest code
@@ -79,7 +83,7 @@ function sendCancelRequest({ host, port }, processID, secretKey) {
   sslRequest.writeInt32BE(80877103, 4) // SSLRequest code
 
   return new Promise(resolve => {
-    const sock = net.connect(resolvePort(port), host)
+    const sock = net.connect(resolvePort(port), address || host)
     let done = false
     let sent = false
     const finish = () => { if (!done) { done = true; sock.destroy(); resolve(sent) } }
@@ -98,17 +102,20 @@ function sendCancelRequest({ host, port }, processID, secretKey) {
 
 /**
  * Open a Postgres client, run fn(client), and always close the client.
+ * `address`, when given, is the IP to connect to (checked by the Direct
+ * Connection policy); `host` is still the name the TLS certificate is checked
+ * against.
  * When `signal` aborts (the browser cancelled the request) the running
  * statement is cancelled server-side and the client is closed.
  */
-async function withPgClient({ host, port, database, user, password }, fn, signal, onConnected) {
+async function withPgClient({ host, address, port, database, user, password }, fn, signal, onConnected) {
   const client = new Client({
-    host,
+    host: address || host,
     port: resolvePort(port),
     database,
     user,
     password: password || '',
-    ssl: { rejectUnauthorized: verifyTls(host) },
+    ssl: { rejectUnauthorized: verifyTls(host), ...(address && !net.isIP(host) && { servername: host }) },
     connectionTimeoutMillis: PG_CONNECT_TIMEOUT_MS,
   })
   // An idle socket error must not surface as an unhandled 'error' event and
@@ -118,7 +125,7 @@ async function withPgClient({ host, port, database, user, password }, fn, signal
   const close = () => (closing ??= client.end().catch(() => {}))
   const onAbort = async () => {
     if (client.processID != null && client.secretKey != null) {
-      await sendCancelRequest({ host, port }, client.processID, client.secretKey).catch(() => {})
+      await sendCancelRequest({ host, address, port }, client.processID, client.secretKey).catch(() => {})
     }
     await close()
   }
@@ -354,7 +361,9 @@ const isQueryServiceHost = (host) => /\.adobe\.io$/i.test(String(host || '').tri
  * Rows are read through a cursor when `useCursor`, else streamed over the
  * simple protocol (runStreamed).
  * A statement running longer than limits.statementTimeoutMs is reported as an
- * error with timedOut: true and the run continues. It is stopped through
+ * error with timedOut: true and the run continues. Once `deadline` (a time in ms,
+ * from limits.runTimeoutMs) passes, the running statement is stopped the same
+ * way and the rest are skipped. It is stopped through
  * `cancelRunning` (a CancelRequest), and the connection is closed if it is
  * still running TIMEOUT_GRACE_MS later — at once when there is no cancelRunning.
  * Returns the result summaries, without rows:
@@ -363,7 +372,7 @@ const isQueryServiceHost = (host) => /\.adobe\.io$/i.test(String(host || '').tri
  * Entry `seq` of the array is the result set the 'columns' / 'rows' messages
  * with that seq belong to.
  */
-async function runStatements(client, statements, signal, emit, limits, useCursor, cancelRunning) {
+async function runStatements(client, statements, signal, emit, limits, useCursor, cancelRunning, deadline = Infinity) {
   let lost = false
   client.on('end', () => { lost = true })
   const results = []
@@ -371,6 +380,11 @@ async function runStatements(client, statements, signal, emit, limits, useCursor
     if (signal?.aborted) throw new QueryCancelledError()
     if (lost) {
       results.push({ statement, index: i, status: 'skipped', error: 'Skipped — the database connection was lost.' })
+      continue
+    }
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) {
+      results.push({ statement, index: i, status: 'skipped', error: `Skipped — the run reached its ${formatSeconds(limits.runTimeoutMs)} time limit (QUERY_RUN_TIMEOUT).` })
       continue
     }
     const t0 = Date.now()
@@ -385,8 +399,10 @@ async function runStatements(client, statements, signal, emit, limits, useCursor
     // server ignores the cancel (or, without cancelRunning, drop it at once)
     let timedOut = false
     let graceTimer = null
-    const timeoutMs = limits.statementTimeoutMs
-    const timer = timeoutMs > 0 && setTimeout(() => {
+    const statementLimit = limits.statementTimeoutMs > 0 ? limits.statementTimeoutMs : Infinity
+    const timeoutMs = Math.min(statementLimit, remaining)
+    const byRunLimit = remaining < statementLimit
+    const timer = Number.isFinite(timeoutMs) && setTimeout(() => {
       timedOut = true
       cancelRunning?.()
       graceTimer = setTimeout(() => client.end().catch(() => {}), cancelRunning ? TIMEOUT_GRACE_MS : 0)
@@ -434,7 +450,9 @@ async function runStatements(client, statements, signal, emit, limits, useCursor
       }
       if (timedOut) {
         Object.assign(failed('error'), {
-          error: `Statement timed out after ${formatSeconds(timeoutMs)} and was stopped (QUERY_STATEMENT_TIMEOUT).`,
+          error: byRunLimit
+            ? `Statement stopped after ${formatSeconds(timeoutMs)} — the run reached its ${formatSeconds(limits.runTimeoutMs)} time limit (QUERY_RUN_TIMEOUT).`
+            : `Statement timed out after ${formatSeconds(timeoutMs)} and was stopped (QUERY_STATEMENT_TIMEOUT).`,
           code: '57014',
           httpStatus: 504,
           timedOut: true,

@@ -1,6 +1,6 @@
 const express = require('express')
 const { credentialCheckLimit } = require('../lib/middleware')
-const { SESSION_KEY, seal, unseal, readCookie, cookieOptions, sessionMisconfigured } = require('../lib/session')
+const { SESSION_KEY, MAX_COOKIE_VALUE, seal, unseal, readCookie, cookieOptions, sessionMisconfigured } = require('../lib/session')
 const { adobeErrorMessage } = require('../lib/aep')
 const { assertDirectTarget } = require('../lib/directPolicy')
 const { MAX_STATEMENTS, withPgClient } = require('../lib/pg')
@@ -17,7 +17,6 @@ const DIRECT_COOKIE = 'aep_direct'
 const DIRECT_AAD    = Buffer.from('aep_direct_v1')
 const DIRECT_TTL_MS = 8 * 60 * 60 * 1000 // expiring Query Service passwords last about a day
 const DIRECT_FIELDS = { host: 255, port: 5, dbName: 255, user: 255, password: 2500 } // max lengths
-const MAX_COOKIE_VALUE = 3800 // browsers drop cookies over ~4 KB without a word
 
 function requireDirectSession(req, res, next) {
   if (!SESSION_KEY) return sessionMisconfigured(res)
@@ -27,6 +26,7 @@ function requireDirectSession(req, res, next) {
     return res.status(401).json({ error: 'Direct connection expired or missing — click Connect again.', code: 'DIRECT_SESSION_REQUIRED' })
   }
   req.direct = session.c
+  req.directExpiresAt = session.exp
   next()
 }
 
@@ -37,7 +37,7 @@ function requireDirectSession(req, res, next) {
  * connection (no AEP API calls) and seals the credentials into the direct cookie.
  * Returns: { host, port, dbName, user, expiresAt }
  */
-router.post('/api/connect/direct', credentialCheckLimit(), async (req, res) => {
+router.post('/api/connect/direct', credentialCheckLimit('direct'), async (req, res) => {
   if (!SESSION_KEY) return sessionMisconfigured(res)
   const body = req.body || {}
   const c = {}
@@ -50,8 +50,8 @@ router.post('/api/connect/direct', credentialCheckLimit(), async (req, res) => {
     return res.status(400).json({ error: 'host, dbName and user are required.' })
   }
   try {
-    await assertDirectTarget(c.host, c.port)
-    await withPgClient({ host: c.host, port: c.port, database: c.dbName, user: c.user, password: c.password }, () => {})
+    const address = await assertDirectTarget(c.host, c.port)
+    await withPgClient({ host: c.host, address, port: c.port, database: c.dbName, user: c.user, password: c.password }, () => {})
   } catch (err) {
     return res.status(err.status || 500).json({ error: adobeErrorMessage(err) })
   }
@@ -62,6 +62,16 @@ router.post('/api/connect/direct', credentialCheckLimit(), async (req, res) => {
   }
   res.cookie(DIRECT_COOKIE, token, { ...cookieOptions(req), maxAge: DIRECT_TTL_MS })
   res.json({ host: c.host, port: c.port, dbName: c.dbName, user: c.user, expiresAt: exp })
+})
+
+/**
+ * GET /api/connect/direct → { host, port, dbName, user, expiresAt } of the
+ * Direct Connection in the cookie (never the password), else 401
+ * DIRECT_SESSION_REQUIRED. Lets a reloaded page show it is still connected.
+ */
+router.get('/api/connect/direct', requireDirectSession, (req, res) => {
+  const { host, port, dbName, user } = req.direct
+  res.json({ host, port, dbName, user, expiresAt: req.directExpiresAt })
 })
 
 /** DELETE /api/connect/direct → forgets the Direct Connection credentials. */
@@ -84,8 +94,9 @@ router.post('/api/query/direct', requireDirectSession, async (req, res) => {
 
   const signal = clientAbortSignal(res)
   await executeQueryRequest(res, statements, signal, async () => {
-    await assertDirectTarget(host, port) // the policy may have tightened since Connect
-    return { host, port, database: dbName, user, password }
+    // checked again on every run: the policy may have tightened, or DNS changed, since Connect
+    const address = await assertDirectTarget(host, port)
+    return { host, address, port, database: dbName, user, password }
   })
 })
 

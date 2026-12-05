@@ -12,6 +12,9 @@ const SESSION_COOKIE = 'aep_session'
 const SESSION_TTL_MS = 60 * 60 * 1000 // 1 hour — the UI counts down to it and warns 10 minutes before
 const SESSION_AAD    = Buffer.from('aep_session_v1')
 const CRED_FIELDS    = ['API_KEY', 'CLIENT_SECRET', 'SCOPES', 'IMS_ORG']
+// Browsers silently drop a cookie over ~4 KB (name, value and attributes), so a
+// sealed value longer than this is refused instead of set.
+const MAX_COOKIE_VALUE = 3800
 
 /**
  * 32-byte key from SESSION_SECRET. Without one, local dev falls back to a random
@@ -91,6 +94,6 @@ function requireSession(req, res, next) {
 }
 
 module.exports = {
-  SESSION_COOKIE, SESSION_TTL_MS, CRED_FIELDS, SESSION_KEY,
+  SESSION_COOKIE, SESSION_TTL_MS, CRED_FIELDS, SESSION_KEY, MAX_COOKIE_VALUE,
   seal, unseal, readCookie, readSession, cookieOptions, sessionMisconfigured, requireSession,
 }

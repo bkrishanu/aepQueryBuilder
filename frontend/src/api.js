@@ -23,10 +23,11 @@ export const notifyDirectSessionExpired = () => window.dispatchEvent(new Event(D
 const api = axios.create({ baseURL: '/api', withCredentials: true })
 
 api.interceptors.response.use(undefined, (err) => {
-  // GET /session is the "is there a session?" probe — a 401 there is expected
-  const probe = err.config?.method === 'get' && err.config?.url === '/session'
+  // GET /session and GET /connect/direct are "is there a session?" probes (on
+  // page load) — a 401 there is expected, not an expiry
+  const probe = err.config?.method === 'get' && ['/session', '/connect/direct'].includes(err.config?.url)
   if (!probe && isSessionError(err.response?.status, err.response?.data)) notifySessionExpired()
-  if (isDirectSessionError(err.response?.status, err.response?.data)) notifyDirectSessionExpired()
+  if (!probe && isDirectSessionError(err.response?.status, err.response?.data)) notifyDirectSessionExpired()
   return Promise.reject(err)
 })
 

@@ -1,7 +1,7 @@
 // AEP credential session: upload config, check it, sign out.
 const express = require('express')
 const { credentialCheckLimit } = require('../lib/middleware')
-const { SESSION_COOKIE, SESSION_TTL_MS, CRED_FIELDS, SESSION_KEY, seal, readSession, cookieOptions, sessionMisconfigured } = require('../lib/session')
+const { SESSION_COOKIE, SESSION_TTL_MS, CRED_FIELDS, SESSION_KEY, MAX_COOKIE_VALUE, seal, readSession, cookieOptions, sessionMisconfigured } = require('../lib/session')
 const { getAccessToken, adobeErrorMessage } = require('../lib/aep')
 
 const router = express.Router()
@@ -12,7 +12,7 @@ const router = express.Router()
  * Verifies the credentials against Adobe IMS, then sets the encrypted session
  * cookie. Only non-secret details are returned: { IMS_ORG, expiresAt }.
  */
-router.post('/api/session', credentialCheckLimit(), async (req, res) => {
+router.post('/api/session', credentialCheckLimit('session'), async (req, res) => {
   if (!SESSION_KEY) return sessionMisconfigured(res)
   const cfg = req.body || {}
   const missing = CRED_FIELDS.filter(f => typeof cfg[f] !== 'string' || !cfg[f].trim() || cfg[f].length > 4096)
@@ -27,7 +27,12 @@ router.post('/api/session', credentialCheckLimit(), async (req, res) => {
   }
 
   const exp = Date.now() + SESSION_TTL_MS
-  res.cookie(SESSION_COOKIE, seal({ c: creds, exp }), { ...cookieOptions(req), maxAge: SESSION_TTL_MS })
+  const token = seal({ c: creds, exp })
+  if (token.length > MAX_COOKIE_VALUE) {
+    // the browser would drop the cookie without a word, and every later call would report an expired session
+    return res.status(400).json({ error: 'This config is too long to keep in a browser cookie — shorten SCOPES to the scopes Query Service needs.' })
+  }
+  res.cookie(SESSION_COOKIE, token, { ...cookieOptions(req), maxAge: SESSION_TTL_MS })
   res.json({ IMS_ORG: creds.IMS_ORG, expiresAt: exp })
 })
 

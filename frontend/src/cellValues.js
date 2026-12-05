@@ -121,9 +121,25 @@ export function tsvField(v) {
   return /[\t\n\r"]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
 
-/** RFC 4180 field: quoted when it holds a comma, quote, line break or edge whitespace. */
+// A spreadsheet runs a cell that starts with = + - @ (or a tab / carriage return
+// before one) as a formula, so query data could run as one when the CSV is opened
+// (CSV / formula injection). Such text is prefixed with ' so it shows as text.
+// Plain numbers (-5, +1.5e3) are left alone: Postgres sends bigint and numeric
+// values as strings, and they must stay numbers.
+const FORMULA_START = /^[=+\-@\t\r]/
+const PLAIN_NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i
+
+/** Text a spreadsheet will show as-is rather than evaluate. */
+export function formulaSafe(s) {
+  return FORMULA_START.test(s) && !PLAIN_NUMBER.test(s) ? `'${s}` : s
+}
+
+/**
+ * RFC 4180 field: quoted when it holds a comma, quote, line break or edge
+ * whitespace; text that would run as a formula is neutralized (formulaSafe).
+ */
 function csvField(v) {
-  const s = cellText(v)
+  const s = formulaSafe(cellText(v))
   return /[",\n\r]|^\s|\s$/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
 

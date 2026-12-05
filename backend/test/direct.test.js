@@ -42,6 +42,17 @@ pgTest('connect sets a sealed HttpOnly cookie and never echoes the password', {}
   assert.ok(!cookie.includes(creds.password))
 })
 
+pgTest('a reloaded page can ask which Direct Connection the cookie holds — never the password', {}, async () => {
+  const r = await api.request('GET', '/connect/direct')
+  assert.equal(r.status, 200, r.text)
+  assert.deepEqual(Object.keys(r.data).sort(), ['dbName', 'expiresAt', 'host', 'port', 'user'])
+  assert.equal(r.data.host, creds.host)
+  assert.ok(!r.text.includes(creds.password))
+  const anon = await new api.constructor(api.base).request('GET', '/connect/direct')
+  assert.equal(anon.status, 401)
+  assert.equal(anon.data.code, 'DIRECT_SESSION_REQUIRED')
+})
+
 pgTest('a rejected login returns an error and no cookie', {}, async () => {
   const fresh = await startClientLike(api)
   const r = await fresh.request('POST', '/connect/direct', { ...creds, user: 'reject' })

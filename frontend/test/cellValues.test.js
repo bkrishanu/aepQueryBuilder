@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   cellText, jsonValue, prettyValue, sortRows, filterRows, distinctValues,
-  NULL_KEY, tsvField, toCSV, toJSON,
+  NULL_KEY, tsvField, toCSV, toJSON, formulaSafe,
 } from '../src/cellValues.js'
 
 test('cellText: nulls are empty, objects are compact JSON', () => {
@@ -63,4 +63,16 @@ test('toCSV: BOM, header row, RFC 4180 quoting, CRLF', () => {
 
 test('toJSON keys rows by label and keeps nested values structured', () => {
   assert.deepEqual(JSON.parse(toJSON(['a', 'b'], [[1, { x: [1] }], [null, undefined]])), [{ a: 1, b: { x: [1] } }, { a: null, b: null }])
+})
+
+test('CSV export neutralizes text a spreadsheet would run as a formula', () => {
+  for (const f of ['=1+1', '=HYPERLINK("http://x","y")', '+cmd', '-2+3', '@SUM(A1)', '\t=1', '\r=1', '-', '+']) {
+    assert.equal(formulaSafe(f), `'${f}`, JSON.stringify(f))
+  }
+  for (const n of ['-5', '+1.5', '-0.25e3', '12', '-.5', 'plain', '', 'a=b']) {
+    assert.equal(formulaSafe(n), n, n)
+  }
+  // header labels too (an alias can start with =); numbers stay numbers
+  const csv = toCSV(['=label', 'n'], [['=1+1', -5], ['@x,y', '-12.5'], [null, '-1 day']])
+  assert.equal(csv, "﻿'=label,n\r\n'=1+1,-5\r\n\"'@x,y\",-12.5\r\n,'-1 day\r\n")
 })

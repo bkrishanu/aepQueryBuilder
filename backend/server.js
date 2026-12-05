@@ -1,11 +1,11 @@
 require('dotenv').config({ quiet: true })
 const express = require('express')
-const { requestLog } = require('./lib/middleware')
+const { requestLog, apiHeaders } = require('./lib/middleware')
 const { DEFAULT_PG_PORT, QUERY_LIMITS } = require('./lib/pg')
 
 // Layout:
 //   lib/env.js           settings from environment variables
-//   lib/middleware.js    request log, rate limits
+//   lib/middleware.js    request log, response headers, rate limits
 //   lib/session.js       encrypted cookies, the AEP credential session
 //   lib/aep.js           Adobe IMS token, API headers, error messages
 //   lib/pg.js            Postgres connections, cancel, statement execution
@@ -26,6 +26,7 @@ const app = express()
 app.set('trust proxy', 1)
 app.use(express.json())
 app.use(requestLog)
+app.use(apiHeaders)
 
 /**
  * GET /api/config → { defaultPort, limits: { maxRows, pageSize, batchSize, statementTimeoutMs } }

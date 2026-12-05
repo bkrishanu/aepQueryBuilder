@@ -49,7 +49,7 @@ async function executeQueryRequest(res, statements, signal, getPgConfig, cancelC
   const t0 = Date.now()
   res.status(200)
   res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8')
-  res.setHeader('Cache-Control', 'no-cache')
+  res.setHeader('Cache-Control', 'no-store')
   res.setHeader('X-Accel-Buffering', 'no')
   // resolves once the line is flushed (or the browser has gone), so a large
   // result is never buffered in memory faster than the client reads it
@@ -69,7 +69,7 @@ async function executeQueryRequest(res, statements, signal, getPgConfig, cancelC
       send({
         type: 'started',
         cancelToken: canCancel
-          ? seal({ ...cancelContext, host: pgConfig.host, port: pgConfig.port, pid: client.processID, key: client.secretKey, exp: Date.now() + CANCEL_TOKEN_TTL_MS }, CANCEL_AAD)
+          ? seal({ ...cancelContext, host: pgConfig.host, address: pgConfig.address, port: pgConfig.port, pid: client.processID, key: client.secretKey, exp: Date.now() + CANCEL_TOKEN_TTL_MS }, CANCEL_AAD)
           : null,
         limits: QUERY_LIMITS,
       })
@@ -80,7 +80,8 @@ async function executeQueryRequest(res, statements, signal, getPgConfig, cancelC
       const cancelRunning = !queryService && client.processID != null && client.secretKey != null
         ? () => sendCancelRequest(pgConfig, client.processID, client.secretKey).catch(() => false)
         : null
-      return runStatements(client, statements, signal, send, QUERY_LIMITS, USE_CURSOR && !queryService, cancelRunning)
+      const deadline = QUERY_LIMITS.runTimeoutMs > 0 ? t0 + QUERY_LIMITS.runTimeoutMs : Infinity
+      return runStatements(client, statements, signal, send, QUERY_LIMITS, USE_CURSOR && !queryService, cancelRunning, deadline)
     }, signal, onConnected)
     await send({ type: 'done', results, duration: Date.now() - t0 })
     if (res.locals.log) {

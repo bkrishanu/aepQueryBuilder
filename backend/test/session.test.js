@@ -191,6 +191,57 @@ test('Dataset Explorer: datasets stream by page, filtered, with merge policies',
   }
 })
 
+test('Dataset Explorer stops paging when the browser goes away', async () => {
+  await signIn()
+  let catalogCalls = 0
+  const signals = []
+  const realGet = fakeAxios.get
+  // an endless catalog: every page has new ids
+  fakeAxios.get = async (url, opts) => {
+    if (!url.endsWith('/catalog/dataSets')) return realGet(url, opts)
+    catalogCalls++
+    signals.push(opts.signal)
+    await new Promise(r => setTimeout(r, 20))
+    return { data: { [`id-${opts.params.start}`]: { name: `ds ${opts.params.start}`, classification: { managedBy: 'CUSTOMER' } } } }
+  }
+  try {
+    const ac = new AbortController()
+    const res = await fetch(`${api.base}/datasets`, {
+      method: 'POST', signal: ac.signal,
+      headers: { 'Content-Type': 'application/json', Cookie: api.cookieHeader() },
+      body: JSON.stringify({ SANDBOX_NAME: 'dev' }),
+    })
+    const reader = res.body.getReader()
+    await reader.read() // the first page arrived
+    ac.abort()
+    await new Promise(r => setTimeout(r, 150))
+    const afterAbort = catalogCalls
+    await new Promise(r => setTimeout(r, 300))
+    assert.equal(catalogCalls, afterAbort, 'no more Catalog pages are requested once the browser has gone')
+    assert.ok(afterAbort < 20, `${afterAbort} pages were requested`)
+    assert.ok(signals.at(-1).aborted, 'the Adobe request in flight was aborted too')
+  } finally {
+    fakeAxios.get = realGet
+  }
+})
+
+test('a config too long for a browser cookie is refused instead of silently lost', async () => {
+  const fresh = new api.constructor(api.base)
+  const r = await fresh.request('POST', '/session', { ...CONFIG, SCOPES: 'openid,' + 'x'.repeat(3500) })
+  assert.equal(r.status, 400, r.text)
+  assert.match(r.data.error, /too long/)
+  assert.equal(r.setCookies.length, 0)
+})
+
+test('cancel picks the matching query that started closest to this run, not the newest', () => {
+  const { closestToStart } = require('../routes/cancel')
+  const start = Date.parse('2026-12-06T10:00:00Z')
+  const q = (id, t) => ({ id, created: new Date(start + t).toISOString() })
+  assert.equal(closestToStart([q('colleague-later', 8000), q('ours', 1500), q('older', -30000)], start).id, 'ours')
+  assert.equal(closestToStart([{ id: 'no-time' }, q('timed', 50000)], start).id, 'timed')
+  assert.equal(closestToStart([], start), null)
+})
+
 test('Dataset Explorer: schema fields become a tree', async () => {
   await signIn()
   const realGet = fakeAxios.get
