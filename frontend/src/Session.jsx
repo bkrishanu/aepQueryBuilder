@@ -1,5 +1,6 @@
 import { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { Clock3, TriangleAlert, X, Upload } from 'lucide-react'
+import { loadSessionString, saveSessionString } from './storage.js'
 
 // ─── credential session countdown ─────────────────────────────────────────────
 // The AEP credential session ends at `expiresAt` (set by the backend). Each
@@ -48,10 +49,8 @@ export function SessionTimer({ expiresAt, onWarn, onExpire }) {
   const expired = remaining <= 0
   useEffect(() => {
     if (!warn || expired) return
-    let warned = null
-    try { warned = sessionStorage.getItem(WARNED_KEY) } catch { /* storage unavailable */ }
-    if (warned === String(expiresAt)) return
-    try { sessionStorage.setItem(WARNED_KEY, String(expiresAt)) } catch { /* storage unavailable */ }
+    if (loadSessionString(WARNED_KEY) === String(expiresAt)) return
+    saveSessionString(WARNED_KEY, String(expiresAt))
     cbs.current.onWarn?.()
   }, [warn, expired, expiresAt])
   useEffect(() => {

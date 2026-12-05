@@ -2,7 +2,7 @@
 const express = require('express')
 const axios = require('axios')
 const { requireSession } = require('../lib/session')
-const { getAccessToken, tenantFromHost, aepHeaders, adobeErrorMessage, firstSentence } = require('../lib/aep')
+const { isSandboxName, getAccessToken, tenantFromHost, aepHeaders, adobeErrorMessage, firstSentence } = require('../lib/aep')
 const { MAX_STATEMENTS, withPgClient } = require('../lib/pg')
 const { clientAbortSignal, statementsFromBody, executeQueryRequest } = require('../lib/queryRun')
 
@@ -93,9 +93,7 @@ router.post('/api/sandboxes', requireSession, async (req, res) => {
  */
 router.post('/api/connect', requireSession, async (req, res) => {
   const { API_KEY, CLIENT_SECRET, SCOPES, IMS_ORG, SANDBOX_NAME } = req.body
-  if (typeof SANDBOX_NAME !== 'string' || !SANDBOX_NAME.trim()) {
-    return res.status(400).json({ error: 'SANDBOX_NAME is required.' })
-  }
+  if (!isSandboxName(SANDBOX_NAME)) return res.status(400).json({ error: 'SANDBOX_NAME is required.' })
   try {
     const token = await getAccessToken({ API_KEY, CLIENT_SECRET, SCOPES })
 
@@ -149,6 +147,7 @@ router.post('/api/connect', requireSession, async (req, res) => {
  */
 router.post('/api/query', requireSession, async (req, res) => {
   const { API_KEY, CLIENT_SECRET, SCOPES, IMS_ORG, SANDBOX_NAME } = req.body
+  if (!isSandboxName(SANDBOX_NAME)) return res.status(400).json({ error: 'SANDBOX_NAME is required.' })
   const statements = statementsFromBody(req.body)
   if (!statements) return res.status(400).json({ error: 'Query cannot be empty.' })
   if (statements.length > MAX_STATEMENTS) return res.status(400).json({ error: `At most ${MAX_STATEMENTS} statements can run at once.` })

@@ -60,7 +60,11 @@ function unseal(token, aad = SESSION_AAD) {
 function readCookie(req, name) {
   for (const part of (req.headers.cookie || '').split(';')) {
     const i = part.indexOf('=')
-    if (i > 0 && part.slice(0, i).trim() === name) return decodeURIComponent(part.slice(i + 1).trim())
+    if (i > 0 && part.slice(0, i).trim() === name) {
+      // a value that isn't valid URL-encoding (tampered, or set by something
+      // else) counts as no cookie, so Forget and signing in can still replace it
+      try { return decodeURIComponent(part.slice(i + 1).trim()) } catch { return null }
+    }
   }
   return null
 }

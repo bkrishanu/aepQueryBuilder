@@ -37,3 +37,17 @@ export function loadString(key, fallback) {
 export function saveString(key, value) {
   try { localStorage.setItem(key, value) } catch { /* storage unavailable */ }
 }
+
+// sessionStorage (this browser tab only): the same care — reading it at all
+// throws when the browser blocks site data for this page.
+export function loadSessionString(key) {
+  try { return sessionStorage.getItem(key) } catch { return null }
+}
+
+export function saveSessionString(key, value) {
+  try { sessionStorage.setItem(key, value) } catch { /* storage unavailable */ }
+}
+
+export function removeSessionItem(key) {
+  try { sessionStorage.removeItem(key) } catch { /* storage unavailable */ }
+}

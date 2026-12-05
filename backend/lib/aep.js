@@ -39,6 +39,9 @@ function aepHeaders({ token, API_KEY, IMS_ORG, SANDBOX_NAME }) {
   }
 }
 
+/** A usable sandbox name: non-empty text of reasonable length (it goes into a header and a URL). */
+const isSandboxName = (v) => typeof v === 'string' && v.trim() !== '' && v.length <= 255
+
 /**
  * Readable message from any error the routes catch: an Adobe API (axios) error
  * body (title, message, or IMS's error_description / error), else the error's
@@ -56,4 +59,4 @@ function firstSentence(msg) {
   return String(msg).trim().split(/(?<=\.)\s+/)[0].replace(/\.$/, '')
 }
 
-module.exports = { getAccessToken, tenantFromHost, aepHeaders, adobeErrorMessage, firstSentence }
+module.exports = { isSandboxName, getAccessToken, tenantFromHost, aepHeaders, adobeErrorMessage, firstSentence }

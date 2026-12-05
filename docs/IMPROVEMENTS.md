@@ -351,6 +351,7 @@ From [OPEN_ITEMS.md](OPEN_ITEMS.md):
 | Long SQL failed with "HTTP 413"; HTML error pages; `X-Powered-By` | 1 MB request bodies with a readable error when exceeded; every API error is JSON; header switched off |
 | IPv6 forms of private addresses (NAT64, 6to4, …); nested comments split statements on plain PostgreSQL; Redis-down log flood | All refused; the splitter nests block comments only for plain-PostgreSQL targets (Query Service ends a comment at the first `*/`, checked live); failures logged once a minute |
 | Format refused Query Service SQL with `/*` inside a comment; `.gitignore` gaps | Such comments are held as placeholders while formatting; `config_*.json` and `.local-test/` ignored |
+| Malformed session cookie gave 500 everywhere, Forget included; blank page with browser storage blocked; unchecked sandbox names | The cookie counts as missing; storage access is guarded and a top-level error boundary replaces a blank page; `SANDBOX_NAME` checked on every AEP route |
 | Frontend lint warnings | Fixed: the Dataset Explorer derives its per-sandbox view during render instead of copying it in effects; the editor keymap no longer takes a ref; dead code removed |
 
 **Not planned (decided 2026-12-06):** the remaining features — §4.3 saved queries, §4.5 autocomplete,

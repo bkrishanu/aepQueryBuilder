@@ -217,6 +217,21 @@ try {
   const framed = await framer.frames()[1]?.evaluate(() => document.body?.innerText || '').catch(() => '')
   check('the app refuses to load inside another site\'s frame', !/AEP Query/.test(framed || ''))
 
+  // ── storage blocked (site data disabled): the app still renders ──
+  const blocked = await browser.newPage()
+  const blockedErrors = []
+  blocked.on('pageerror', e => blockedErrors.push(e.message))
+  await blocked.evaluateOnNewDocument(() => {
+    for (const name of ['sessionStorage', 'localStorage']) {
+      Object.defineProperty(window, name, { get() { throw new DOMException('blocked', 'SecurityError') } })
+    }
+  })
+  await blocked.goto(SITE, { waitUntil: 'networkidle0' })
+  await sleep(500)
+  const blockedText = await blocked.evaluate(() => document.body.innerText)
+  check('with browser storage blocked the app still renders', /AEP Query/.test(blockedText) && blockedErrors.length === 0, blockedErrors.join(' | '))
+  await blocked.close()
+
   const csp = await page.evaluate(() => JSON.parse(sessionStorage.getItem('__csp') || '[]'))
   check('no Content-Security-Policy violations', csp.length === 0, csp.join(' | '))
   // 401s are expected: the reload probes and the checks after Disconnect

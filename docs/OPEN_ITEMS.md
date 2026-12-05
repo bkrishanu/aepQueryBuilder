@@ -5,7 +5,8 @@ Last review: 2026-12-06, after the open-item fixes
 
 No open bugs or security issues; one accepted trade-off is left. Items 1–11 were deployed in
 `6082d4b` and `5e9d003`, items 12–15 in `a8cb02f`, all checked on the live site; items 16–18
-in `144d5cc` / `6ae9e81`; items 19–20 came from the review after that and are fixed.
+in `144d5cc` / `6ae9e81`; items 19–20 in `87ea638`; items 21–23 came from the review after that
+and are fixed.
 
 | # | Item | Kind | Effort | Status |
 |---|------|------|--------|--------|
@@ -29,6 +30,9 @@ in `144d5cc` / `6ae9e81`; items 19–20 came from the review after that and are 
 | 18 | An unreachable Redis logged one error per request | Operations | S | **Done** |
 | 19 | Format refused Query Service SQL with `/*` inside a comment | Functionality | S | **Done** |
 | 20 | `.gitignore` missed common names for credential files | Hygiene | S | **Done** |
+| 21 | A malformed session cookie gave 500 on every session route, Forget included | Robustness | S | **Done** |
+| 22 | The page went blank when the browser blocked site storage; no error boundary | Robustness | S | **Done** |
+| 23 | Three AEP routes didn't check the sandbox name | API consistency | S | **Done** |
 
 ---
 
@@ -191,6 +195,31 @@ Tests: 71 backend, 36 frontend.
   saved under another name can't be committed by accident.
 
 Tests: 71 backend, 38 frontend.
+
+---
+
+### 21–23. Review after `87ea638`
+
+- **21.** A session cookie whose value isn't valid URL-encoding (`aep_session=%E0%A4%A`, for
+  example) made the cookie reader throw. Every route that reads the cookie answered 500,
+  including Forget, Disconnect and signing in again, so the cookie couldn't be replaced until
+  it expired (1 hour for AEP, 8 hours for Direct). Such a value now counts as no cookie: the
+  routes answer 401 as for a missing session, and Forget or signing in replaces it.
+- **22.** Three `sessionStorage` calls in `App.jsx` weren't guarded. When the browser blocks
+  site data, reading storage throws, and the page loaded blank. All storage access now goes
+  through the guarded helpers in `storage.js`. A top-level error boundary now catches any
+  other error while rendering: it shows "Something went wrong" with a Reload button instead
+  of a blank page, and logs the error only to the browser console.
+- **23.** `/api/query`, `/api/datasets` and `/api/schema` passed a missing or non-text
+  `SANDBOX_NAME` on to Adobe, which answered with an unclear error. They now answer 400 before
+  calling Adobe, with the same check as `/api/connect` (text, not blank, at most 255
+  characters).
+
+Also checked: backslashes in string literals. Format reads `\'` inside `'…'` as an escaped
+quote and the statement splitter doesn't. On live Query Service, `'a\'b'` and `'a\'` both fail
+and `'a\\'` works, so the two never disagree on SQL that Query Service accepts.
+
+Tests: 73 backend, 38 frontend; the browser test (31 checks) loads the app with storage blocked.
 
 ---
 

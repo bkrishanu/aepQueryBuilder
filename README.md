@@ -394,9 +394,9 @@ A terminal-style panel at the bottom records every action with a millisecond tim
 | Page headers | Set by Vercel from `vercel.json`: a **Content-Security-Policy** that allows scripts, styles, fonts and requests from the app's own origin only (no inline scripts) and `frame-ancestors 'none'`, plus `X-Frame-Options: DENY`, so the app can't be framed by another site (clickjacking); `X-Content-Type-Options: nosniff`, a `Referrer-Policy` and a `Permissions-Policy`. API answers also carry `nosniff`, no-framing and `Cache-Control: no-store`. `npm run preview` serves the build with the same headers. |
 | Spreadsheet formulas in exports | **Download CSV** prefixes text starting with `=`, `+`, `-` or `@` with `'`, so query data can't run as a formula when the file is opened in Excel (CSV injection). Plain numbers such as `-5` are left as they are. |
 | TLS | Connections to Query Service verify its certificate; other hosts only with `PG_TLS_VERIFY=all`. |
-| Expiry and tampering | Sessions expire after 1 hour (checked inside the encrypted payload as well as by the cookie). Modified or expired cookies are rejected. |
+| Expiry and tampering | Sessions expire after 1 hour (checked inside the encrypted payload as well as by the cookie). Modified, expired or malformed cookies are rejected like a missing one, so **Forget** and signing in can always replace them. |
 | Ending a session | Each session cookie carries a random session id. **Forget**, Direct **Disconnect** and signing in again clear the cookie *and* list its id as ended until it would have expired, so a copy of the cookie taken elsewhere stops working too. With the shared Redis store (`RATE_LIMIT_REDIS_URL` / `_TOKEN`) the list holds across every server instance; without it, each instance keeps its own. If the store can't be reached, sessions are let through and the error is logged. |
-| Browser storage | `localStorage` holds only non-sensitive state: the theme, query tabs (names + SQL), query history (SQL text, time, duration, row count, status) and Direct Connection profiles (host, port, database, user). Never query results, passwords, session data or tokens. |
+| Browser storage | `localStorage` holds only non-sensitive state: the theme, query tabs (names + SQL), query history (SQL text, time, duration, row count, status) and Direct Connection profiles (host, port, database, user). Never query results, passwords, session data or tokens. If the browser blocks site storage, the app still works without these. An unexpected error shows a "Something went wrong" message with **Reload** instead of a blank page. |
 | Server state | No credentials or session data — the cookies carry them, which suits serverless hosting. The server keeps only the ids of sessions that were ended early, and the rate-limit counters. Rotating `SESSION_SECRET` signs everyone out. |
 | Access tokens | Never stored. A fresh IMS token is requested per backend call and lives only in memory for that request. |
 | Direct-mode password | In the form while you type it, then only in the encrypted `aep_direct` cookie (8 hours, ended on **Disconnect**); never in browser storage. |
@@ -415,7 +415,7 @@ No credentials or network access to Adobe are needed:
 
 - **`backend/test/`** loads `server.js` with Adobe's APIs replaced by a fake `axios` and talks to it over HTTP. `direct.test.js` runs against a small fake PostgreSQL server (`test/helpers/fake-postgres.js`) that speaks the wire protocol over TLS, so the real `pg` client, streaming, Cancel and the statement timeout are exercised end to end. Its certificate is generated with `openssl` when the tests start (on Windows the copy that ships with Git for Windows is used); without `openssl` those tests are skipped. `policy.test.js` resolves two public host names, so it needs DNS. `ratelimit.test.js` runs the shared rate-limit store against a fake Upstash REST server, and `runtimeout.test.js` checks `QUERY_RUN_TIMEOUT`.
 - **`frontend/test/`** tests the pure modules with Node's built-in runner.
-- **`frontend/e2e/run.mjs`** is the browser test. It serves the production build with `vite preview` (so the production security headers apply) and drives it in headless Chrome or Edge (`puppeteer-core`; the browser is found at `CHROME_PATH` or the usual install paths). The backend runs with Adobe's APIs faked and the fake PostgreSQL server behind both modes (`backend/test/helpers/e2e-server.js`), so the backend's packages must be installed too. It checks the headers and Content-Security-Policy, AEP upload / Load Sandboxes / Connect, the Dataset Explorer (datasets, merge-policy groups, schemas, Refresh, switching sandboxes), Format and a query run, both connections surviving a reload, Forget and Disconnect ending the session (a copied cookie is refused), Connect right after Disconnect on a slow network, and that the app refuses to load in another site's frame.
+- **`frontend/e2e/run.mjs`** is the browser test. It serves the production build with `vite preview` (so the production security headers apply) and drives it in headless Chrome or Edge (`puppeteer-core`; the browser is found at `CHROME_PATH` or the usual install paths). The backend runs with Adobe's APIs faked and the fake PostgreSQL server behind both modes (`backend/test/helpers/e2e-server.js`), so the backend's packages must be installed too. It checks the headers and Content-Security-Policy, AEP upload / Load Sandboxes / Connect, the Dataset Explorer (datasets, merge-policy groups, schemas, Refresh, switching sandboxes), Format and a query run, both connections surviving a reload, Forget and Disconnect ending the session (a copied cookie is refused), Connect right after Disconnect on a slow network, that the app refuses to load in another site's frame, and that it still renders when the browser blocks site storage.
 
 **CI.** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the backend lint and tests, the frontend lint, tests and build, and the browser test on every push to `master` and on pull requests. To keep a commit that fails CI from going live, turn on Vercel's Deployment Checks (see [Deploying](#deploying-to-vercel)).
 
@@ -458,7 +458,7 @@ All endpoints return `{ "error": "…" }` with a 4xx/5xx status on failure — n
 
 ### AEP API mode (require the session cookie)
 
-Without a valid cookie these return `401 { "code": "SESSION_REQUIRED" }`.
+Without a valid cookie these return `401 { "code": "SESSION_REQUIRED" }`. Where `SANDBOX_NAME` is listed it is required (text, at most 255 characters); otherwise `400`.
 
 | Method | Endpoint | Body | Result |
 |--------|----------|------|--------|
@@ -556,7 +556,8 @@ aepQueryBuilder/
 │   │   ├── Session.jsx          Session countdown and expiry warning
 │   │   ├── ThemeToggle.jsx      Light / Dark / System switch
 │   │   ├── theme.js             Theme preference + resolution
-│   │   ├── storage.js           Safe localStorage helpers and keys
+│   │   ├── storage.js           Guarded localStorage / sessionStorage helpers and keys
+│   │   ├── ErrorBoundary.jsx    "Something went wrong" + Reload instead of a blank page
 │   │   ├── Button.jsx           Shared button and icon-button (tooltip) components
 │   │   ├── api.js               Shared API client + session-expiry signal
 │   │   └── index.css            Tailwind entry, theme tokens + dark palette, scrollbars, animations

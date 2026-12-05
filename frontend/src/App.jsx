@@ -13,6 +13,7 @@ import { loadProfiles, saveProfiles } from './profiles.js'
 import { C } from './tokens.js'
 import { Logo, StatusPill } from './ui.jsx'
 import { parseConnectString } from './connectString.js'
+import { loadSessionString, saveSessionString, removeSessionItem } from './storage.js'
 import { useQueryTabs } from './useQueryTabs.js'
 import QueryTabs from './QueryTabs.jsx'
 import ConnectionCard from './ConnectionCard.jsx'
@@ -31,7 +32,7 @@ const ts = () => new Date().toISOString().replace('T', ' ').slice(0, 23)
 const CONN_KEY = 'aep_conn'
 const readStoredConn = () => {
   try {
-    const c = JSON.parse(sessionStorage.getItem(CONN_KEY) || '{}')
+    const c = JSON.parse(loadSessionString(CONN_KEY) || '{}')
     return c && typeof c === 'object' ? c : {}
   } catch { return {} }
 }
@@ -118,7 +119,7 @@ export default function App() {
     if (restoredRef.current) return // React runs mount effects twice in development
     restoredRef.current = true
     // Older versions kept the full config (incl. CLIENT_SECRET) here — purge it.
-    sessionStorage.removeItem('aep_config')
+    removeSessionItem('aep_config')
     const stored = restoreRef.current
     api.get('/session')
       .then(async res => {
@@ -132,7 +133,7 @@ export default function App() {
       })
       .catch(() => { /* no active session */ })
     getServerConfig().then(cfg => { if (cfg?.defaultPort) setDefaultPort(String(cfg.defaultPort)) })
-    const storedDirect = sessionStorage.getItem('direct_conn')
+    const storedDirect = loadSessionString('direct_conn')
     if (storedDirect) {
       try {
         const d = JSON.parse(storedDirect)
@@ -161,9 +162,7 @@ export default function App() {
 
   // remember this tab's connection for the next reload (see readStoredConn)
   useEffect(() => {
-    try {
-      sessionStorage.setItem(CONN_KEY, JSON.stringify({ mode: connMode, sandbox: selectedSandbox, connected: connStatus === 'connected' }))
-    } catch { /* storage unavailable */ }
+    saveSessionString(CONN_KEY, JSON.stringify({ mode: connMode, sandbox: selectedSandbox, connected: connStatus === 'connected' }))
   }, [connMode, selectedSandbox, connStatus])
 
   // ── config upload ────────────────────────────────────────────────────────
@@ -330,7 +329,7 @@ export default function App() {
     if (connMode === 'direct') {
       addLog('info', `Connecting directly to ${directHost}:${shownPort}/${directDb}…`)
       // persist non-sensitive direct fields
-      sessionStorage.setItem('direct_conn', JSON.stringify({
+      saveSessionString('direct_conn', JSON.stringify({
         host: directHost, port: directPort, dbName: directDb, user: directUser,
       }))
       try {

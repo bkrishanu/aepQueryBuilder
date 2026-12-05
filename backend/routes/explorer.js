@@ -2,7 +2,7 @@
 const express = require('express')
 const axios = require('axios')
 const { requireSession } = require('../lib/session')
-const { getAccessToken, aepHeaders, adobeErrorMessage } = require('../lib/aep')
+const { isSandboxName, getAccessToken, aepHeaders, adobeErrorMessage } = require('../lib/aep')
 
 const router = express.Router()
 
@@ -174,7 +174,7 @@ function extractFields(properties) {
  */
 router.post('/api/datasets', requireSession, async (req, res) => {
   const { API_KEY, CLIENT_SECRET, SCOPES, IMS_ORG, SANDBOX_NAME, knownMergePolicyIds } = req.body
-  if (!SANDBOX_NAME) return res.status(400).json({ error: 'SANDBOX_NAME is required.' })
+  if (!isSandboxName(SANDBOX_NAME)) return res.status(400).json({ error: 'SANDBOX_NAME is required.' })
 
   let token
   try {
@@ -251,7 +251,7 @@ router.post('/api/datasets', requireSession, async (req, res) => {
  */
 router.post('/api/schema', requireSession, async (req, res) => {
   const { API_KEY, CLIENT_SECRET, SCOPES, IMS_ORG, SANDBOX_NAME, schemaId } = req.body
-  if (!schemaId || !SANDBOX_NAME) return res.status(400).json({ error: 'schemaId and SANDBOX_NAME are required.' })
+  if (typeof schemaId !== 'string' || !schemaId || !isSandboxName(SANDBOX_NAME)) return res.status(400).json({ error: 'schemaId and SANDBOX_NAME are required.' })
   try {
     const token = await getAccessToken({ API_KEY, CLIENT_SECRET, SCOPES })
     const r = await axios.get(

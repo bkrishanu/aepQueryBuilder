@@ -303,6 +303,39 @@ test('signing in again ends the session it replaces', async () => {
   assert.equal((await api.request('GET', '/session')).status, 200)
 })
 
+test('a cookie that is not valid URL-encoding counts as no session and can be replaced', async () => {
+  const client = new api.constructor(api.base)
+  client.cookies.aep_session = '%E0%A4%A'
+  client.cookies.aep_direct = '%E0%A4%A'
+  assert.equal((await client.request('GET', '/session')).status, 401)
+  assert.equal((await client.request('GET', '/connect/direct')).status, 401)
+  const r = await client.request('POST', '/sandboxes', {})
+  assert.equal(r.status, 401)
+  assert.equal(r.data.code, 'SESSION_REQUIRED')
+  assert.equal((await client.request('DELETE', '/session')).status, 204)
+  assert.equal((await client.request('DELETE', '/connect/direct')).status, 204)
+  client.cookies.aep_session = '%E0%A4%A'
+  await signIn(client) // signing in replaces it
+  assert.equal((await client.request('GET', '/session')).status, 200)
+})
+
+test('AEP routes refuse a missing or non-text sandbox name before calling Adobe', async () => {
+  await signIn()
+  for (const [route, body] of [
+    ['/connect', {}],
+    ['/query', { queries: ['select 1'] }],
+    ['/query', { SANDBOX_NAME: ['dev', 'prod'], queries: ['select 1'] }],
+    ['/datasets', { SANDBOX_NAME: { name: 'dev' } }],
+    ['/schema', { SANDBOX_NAME: '  ', schemaId: 'https://ns.adobe.com/acme/schemas/1' }],
+    ['/schema', { SANDBOX_NAME: 'dev', schemaId: ['x'] }],
+  ]) {
+    calls.length = 0
+    const r = await api.request('POST', route, body)
+    assert.equal(r.status, 400, `${route} ${JSON.stringify(body)}`)
+    assert.equal(calls.length, 0, route)
+  }
+})
+
 test('only INSERT INTO and CTAS go to the Query Service cancel API; leading comments are skipped as Query Service reads them', () => {
   const { isQsCancellable } = require('../routes/cancel')
   assert.ok(isQsCancellable('-- note\n/* a */ insert into t select 1'))
