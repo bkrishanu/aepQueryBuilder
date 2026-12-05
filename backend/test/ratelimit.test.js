@@ -135,9 +135,14 @@ test('if the database is unreachable, sessions are let through rather than refus
   data.set('aepqb:ended:sid-unreachable', { value: '1', expiresAt: Date.now() + 60_000 })
   down = true
   const error = console.error
-  console.error = () => {}
+  const logged = []
+  console.error = (line) => logged.push(line)
   try {
     assert.equal(await isSessionEnded('sid-unreachable'), false)
+    assert.equal(await isSessionEnded('sid-unreachable'), false)
+    assert.equal(await isSessionEnded('sid-unreachable'), false)
+    // reported once, not once per request
+    assert.equal(logged.filter(l => /Ended-session check failed/.test(l)).length, 1)
   } finally {
     console.error = error
     down = false

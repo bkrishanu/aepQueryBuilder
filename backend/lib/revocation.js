@@ -31,6 +31,20 @@ async function endSession(sid, exp) {
   if (pipeline) await pipeline([['SET', KEY_PREFIX + sid, '1', 'PX', ttl]])
 }
 
+// While Redis is unreachable every request fails the check: report it once a
+// minute, with a count of the failures in between, not once per request.
+const FAILURE_LOG_INTERVAL_MS = 60 * 1000
+let lastFailureLog = 0
+let unreported = 0
+function logCheckFailure(err) {
+  const now = Date.now()
+  if (now - lastFailureLog < FAILURE_LOG_INTERVAL_MS) { unreported++; return }
+  const more = unreported ? ` (and ${unreported} more since the last report)` : ''
+  console.error(`Ended-session check failed, sessions allowed: ${err.message}${more}`)
+  lastFailureLog = now
+  unreported = 0
+}
+
 /**
  * Whether session `sid` was ended. If the shared list can't be reached the
  * session is let through (and the error logged) rather than signing everyone
@@ -47,7 +61,7 @@ async function isSessionEnded(sid) {
     const [found] = await pipeline([['EXISTS', KEY_PREFIX + sid]])
     return Number(found) === 1
   } catch (err) {
-    console.error(`Ended-session check failed, session allowed: ${err.message}`)
+    logCheckFailure(err)
     return false
   }
 }

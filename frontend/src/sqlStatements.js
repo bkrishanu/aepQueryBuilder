@@ -1,7 +1,24 @@
 // ─── SQL statement splitting & resolution ────────────────────────────────────
 // Statements end at a semicolon. Semicolons inside string literals, quoted
-// identifiers, dollar-quoted bodies and comments are not boundaries. A final
+// identifiers, dollar-quoted bodies and comments (block comments may nest) are
+// not boundaries. A final
 // statement without a semicolon is still accepted.
+
+/**
+ * Index just past the end of the block comment opened at `i`. Block comments
+ * nest, as in PostgreSQL: a comment opened inside another ends before it does.
+ */
+function skipBlockComment(text, i) {
+  let depth = 0
+  for (let j = i; j < text.length - 1; j++) {
+    if (text[j] === '/' && text[j + 1] === '*') { depth++; j++ }
+    else if (text[j] === '*' && text[j + 1] === '/') {
+      j++
+      if (--depth === 0) return j + 1
+    }
+  }
+  return text.length
+}
 
 /** Index just past the closing quote of a literal opened at `i`. */
 function skipQuoted(text, i, quote) {
@@ -46,8 +63,7 @@ export function splitStatements(text, offset = 0) {
       const nl = text.indexOf('\n', i)
       i = nl === -1 ? text.length : nl
     } else if (c === '/' && next === '*') {
-      const end = text.indexOf('*/', i + 2)
-      i = end === -1 ? text.length : end + 2
+      i = skipBlockComment(text, i)
     } else if (c === "'" || c === '"' || c === '`') {
       hasCode = true
       i = skipQuoted(text, i, c)
@@ -123,11 +139,25 @@ export const isRunShortcut = (e) => e.key === 'Enter' && (e.ctrlKey || (IS_MAC &
 // Query Service ignores the Postgres cancel signal, and its API can cancel only
 // "batch queries issued over HTTP and CTAS or INSERT INTO queries" — a SELECT
 // sent from a SQL client always runs to completion.
-const LEADING_NOISE = /^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)+/
+/** `sql` without its leading whitespace and comments (block comments may nest). */
+function stripLeadingNoise(sql) {
+  let i = 0
+  for (;;) {
+    while (i < sql.length && /\s/.test(sql[i])) i++
+    if (sql.startsWith('--', i)) {
+      const nl = sql.indexOf('\n', i)
+      i = nl === -1 ? sql.length : nl + 1
+    } else if (sql.startsWith('/*', i)) {
+      i = skipBlockComment(sql, i)
+    } else {
+      return sql.slice(i)
+    }
+  }
+}
 
 /** True for INSERT INTO and CREATE TABLE … AS statements, which Query Service can cancel. */
 export function isQsCancellable(sql) {
-  const s = String(sql || '').replace(LEADING_NOISE, '').toLowerCase()
+  const s = stripLeadingNoise(String(sql || '')).toLowerCase()
   return /^insert\s+into\b/.test(s) || (/^create\s+table\b/.test(s) && /\bas\b/.test(s))
 }
 

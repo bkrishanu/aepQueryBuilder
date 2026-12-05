@@ -11,9 +11,30 @@ const router = express.Router()
 const QS_TERMINAL_STATES = new Set(['SUCCESS', 'FAILED', 'KILLED', 'CANCELLED', 'CANCELED', 'DELETED'])
 const QS_CLOCK_SKEW_MS = 60 * 1000
 // Query Service's API cancels only CTAS and INSERT INTO statements from SQL clients
-const LEADING_SQL_NOISE = /^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)+/
+// (the same check as the editor's isQsCancellable, frontend/src/sqlStatements.js)
+function stripLeadingNoise(sql) {
+  let i = 0
+  for (;;) {
+    while (i < sql.length && /\s/.test(sql[i])) i++
+    if (sql.startsWith('--', i)) {
+      const nl = sql.indexOf('\n', i)
+      i = nl === -1 ? sql.length : nl + 1
+    } else if (sql.startsWith('/*', i)) {
+      // block comments nest, as in PostgreSQL
+      let depth = 0
+      let j = i
+      for (; j < sql.length - 1; j++) {
+        if (sql[j] === '/' && sql[j + 1] === '*') { depth++; j++ }
+        else if (sql[j] === '*' && sql[j + 1] === '/') { j++; if (--depth === 0) break }
+      }
+      i = j + 1
+    } else {
+      return sql.slice(i)
+    }
+  }
+}
 const isQsCancellable = (sql) => {
-  const s = String(sql || '').replace(LEADING_SQL_NOISE, '').toLowerCase()
+  const s = stripLeadingNoise(String(sql || '')).toLowerCase()
   return /^insert\s+into\b/.test(s) || (/^create\s+table\b/.test(s) && /\bas\b/.test(s))
 }
 const normalizeSql = (sql) => String(sql || '').replace(/\s+/g, ' ').replace(/[\s;]+$/, '').trim()
@@ -125,3 +146,4 @@ router.post('/api/query/cancel', async (req, res) => {
 
 module.exports = router
 module.exports.closestToStart = closestToStart
+module.exports.isQsCancellable = isQsCancellable

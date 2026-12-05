@@ -4,8 +4,8 @@ Last review: 2026-12-06, after the open-item fixes
 (see [IMPROVEMENTS.md §6.2](IMPROVEMENTS.md#62-open-item-fixes-2026-12-06)).
 
 No open bugs or security issues; one accepted trade-off is left. Items 1–11 were deployed in
-`6082d4b` and `5e9d003` and checked on the live site; items 12–15 came from the review after
-that and are fixed.
+`6082d4b` and `5e9d003`, items 12–15 in `a8cb02f`, all checked on the live site; items 16–18
+came from the review after that and are fixed.
 
 | # | Item | Kind | Effort | Status |
 |---|------|------|--------|--------|
@@ -24,6 +24,9 @@ that and are fixed.
 | 13 | A Direct query without a JSON body crashed the route (500) | Robustness | S | **Done** |
 | 14 | Bad requests and unknown `/api` paths got HTML error pages | API consistency | S | **Done** |
 | 15 | `X-Powered-By: Express` sent on every response | Security hygiene | S | **Done** |
+| 16 | Some IPv6 forms of private addresses passed the Direct Connection check | Security (defense in depth) | S | **Done** |
+| 17 | Nested block comments split statements in the wrong place | Functionality | S | **Done** |
+| 18 | An unreachable Redis logged one error per request | Operations | S | **Done** |
 
 ---
 
@@ -145,6 +148,23 @@ Found in the review after `5e9d003`, checked on the live site, and fixed in `bac
 - **15.** The `X-Powered-By` header is switched off.
 
 Backend tests cover each case (69 in all).
+
+### 16–18. Review after `a8cb02f`
+
+- **16.** Direct Connection refuses hosts that resolve to a private or local address. The
+  IPv4-mapped IPv6 form was already caught, but NAT64 (`64:ff9b::7f00:1`), IPv4-compatible
+  (`::127.0.0.1`), 6to4 and Teredo addresses can also wrap a private IPv4 address, and some
+  reserved ranges (`fec0::/10`, `100::/64`, documentation ranges) were missing. All are refused
+  now. Only Adobe's own hosts are allowed by default, so this mattered only if
+  `DIRECT_ALLOWED_HOSTS` were widened.
+- **17.** PostgreSQL lets block comments nest (`/* a /* b */ c */`). The editor ended a comment at
+  the first `*/`, so a `;` after it split the statement and a broken fragment ran on its own.
+  The splitter now tracks the nesting, and so does the check that decides whether Query
+  Service's API can cancel a statement (in the editor and on the server).
+- **18.** While Redis is unreachable, the ended-session check logs once a minute, with a count of
+  the failures in between, instead of once per request.
+
+Tests: 71 backend, 35 frontend.
 
 ---
 

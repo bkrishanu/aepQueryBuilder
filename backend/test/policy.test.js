@@ -147,3 +147,18 @@ test('session upload has its own limit; other routes are not limited', async () 
   assert.equal((await api.request('POST', '/session', {})).status, 429)
   assert.equal((await api.request('GET', '/config')).status, 200)
 })
+
+test('IPv6 forms that can wrap a private IPv4 address are refused too', () => {
+  const { isPrivateAddress } = require('../lib/directPolicy')
+  for (const a of [
+    '::ffff:169.254.169.254', '::ffff:a9fe:a9fe', // IPv4-mapped
+    '::127.0.0.1', '::1', '::',                   // IPv4-compatible, loopback, unspecified
+    '64:ff9b::a9fe:a9fe', '64:ff9b:1::1',         // NAT64
+    '2002:7f00:1::1', '2001:0:4136:e378::1',      // 6to4, Teredo
+    'fec0::1', '100::1', '2001:db8::1', 'fd00::1', 'fe80::1', 'ff02::1',
+    '192.0.2.1', '198.51.100.1', '203.0.113.1', '100.64.0.1',
+  ]) assert.equal(isPrivateAddress(a), true, a)
+  for (const a of ['8.8.8.8', '52.1.2.3', '2600::1', '2a00:1450:4001::1', '::ffff:8.8.8.8']) {
+    assert.equal(isPrivateAddress(a), false, a)
+  }
+})
