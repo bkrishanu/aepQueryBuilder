@@ -446,7 +446,7 @@ Requests to `/api/*` are routed to the backend; everything else to the frontend.
 
 ## API reference
 
-All endpoints return `{ "error": "…" }` with a 4xx/5xx status on failure.
+All endpoints return `{ "error": "…" }` with a 4xx/5xx status on failure — never an HTML error page. Request bodies may be up to 1 MB; a larger one gets `413` (`code: "TOO_LARGE"`), malformed JSON `400` (`BAD_JSON`), an unknown `/api` path `404` (`NOT_FOUND`).
 
 ### Session
 

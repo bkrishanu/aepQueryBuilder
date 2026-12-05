@@ -91,6 +91,46 @@ test('API answers carry nosniff, no-framing and no-store headers', async () => {
   assert.equal(res.headers.get('cache-control'), 'no-store')
 })
 
+test('the framework is not advertised', async () => {
+  const res = await fetch(`${api.base}/config`)
+  assert.equal(res.headers.get('x-powered-by'), null)
+})
+
+const post = (route, body, type = 'application/json') =>
+  fetch(`${api.base}${route}`, { method: 'POST', headers: { 'Content-Type': type }, body })
+const jsonError = async (res) => {
+  assert.match(res.headers.get('content-type'), /application\/json/)
+  assert.equal(res.headers.get('x-content-type-options'), 'nosniff')
+  return res.json()
+}
+
+test('malformed JSON gets a JSON 400, not an HTML page', async () => {
+  const res = await post('/query', '{bad')
+  assert.equal(res.status, 400)
+  assert.equal((await jsonError(res)).code, 'BAD_JSON')
+})
+
+test('a body over 1 MB gets a readable JSON 413', async () => {
+  const res = await post('/query', JSON.stringify({ queries: ['select 1 -- ' + 'x'.repeat(1_100_000)] }))
+  assert.equal(res.status, 413)
+  const body = await jsonError(res)
+  assert.equal(body.code, 'TOO_LARGE')
+  assert.match(body.error, /too large/)
+})
+
+test('long SQL under 1 MB reaches the route', async () => {
+  // past the old 100 KB default: refused only for the missing session
+  const res = await post('/query', JSON.stringify({ queries: ['select 1 -- ' + 'x'.repeat(500_000)] }))
+  assert.equal(res.status, 401)
+  assert.equal((await res.json()).code, 'SESSION_REQUIRED')
+})
+
+test('an unknown API path gets a JSON 404', async () => {
+  const res = await fetch(`${api.base}/no-such-route`)
+  assert.equal(res.status, 404)
+  assert.equal((await jsonError(res)).code, 'NOT_FOUND')
+})
+
 test('connect/direct is rate limited at 20 attempts per window', async () => {
   let r
   while (connectAttempts < 20) {

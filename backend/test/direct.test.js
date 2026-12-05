@@ -106,6 +106,12 @@ pgTest('a query streams columns and rows', {}, async () => {
   assert.deepEqual(r.rows(0), [[1]])
 })
 
+pgTest('a query sent without a JSON body is refused cleanly, not with a crash', {}, async () => {
+  const res = await fetch(`${api.base}/query/direct`, { method: 'POST', headers: { Cookie: api.cookieHeader(), 'Content-Type': 'text/plain' }, body: 'select 1' })
+  assert.equal(res.status, 400)
+  assert.match((await res.json()).error, /Query cannot be empty/)
+})
+
 pgTest('host and password in the body are ignored: the cookie decides', {}, async () => {
   const r = await api.query('/query/direct', { host: 'evil.example', password: 'other', queries: ['select 1'] })
   assert.equal(r.results[0]?.status, 'success')

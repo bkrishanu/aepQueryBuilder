@@ -3,7 +3,9 @@
 Last review: 2026-12-06, after the open-item fixes
 (see [IMPROVEMENTS.md §6.2](IMPROVEMENTS.md#62-open-item-fixes-2026-12-06)).
 
-No open bugs or security issues; one accepted trade-off is left. The fixes were deployed in `6082d4b` and checked on the live site.
+No open bugs or security issues; one accepted trade-off is left. Items 1–11 were deployed in
+`6082d4b` and `5e9d003` and checked on the live site; items 12–15 came from the review after
+that and are fixed.
 
 | # | Item | Kind | Effort | Status |
 |---|------|------|--------|--------|
@@ -18,6 +20,10 @@ No open bugs or security issues; one accepted trade-off is left. The fixes were 
 | 9 | Check `/api/*` still works on the first deployment without `backend/vercel.json` | Deployment | — | **Done** |
 | 10 | Ending sessions adds one Redis call per API request | Performance (trade-off) | — | Accepted |
 | 11 | Frontend lint warnings in older code | Code quality | S | **Done** |
+| 12 | SQL over 100 KB failed with a bare "HTTP 413" | Functionality | S | **Done** |
+| 13 | A Direct query without a JSON body crashed the route (500) | Robustness | S | **Done** |
+| 14 | Bad requests and unknown `/api` paths got HTML error pages | API consistency | S | **Done** |
+| 15 | `X-Powered-By: Express` sent on every response | Security hygiene | S | **Done** |
 
 ---
 
@@ -119,6 +125,26 @@ A copy of the session cookie is refused after Forget, after signing in again and
 
 The browser test now also covers the Dataset Explorer: the dataset list, the merge-policy
 group, opening a schema, Refresh, and switching sandboxes and back.
+
+### 12–15. API error handling
+
+Found in the review after `5e9d003`, checked on the live site, and fixed in `backend/server.js`:
+
+- **12.** Request bodies were limited to Express's default 100 KB, so a long query (large
+  `IN` lists, many statements) was refused before reaching the route, and the editor showed
+  only *"HTTP 413"*. The limit is now 1 MB, and a larger body gets a readable error:
+  *"The request is too large (over 1mb) — run the SQL in smaller parts."*
+- **13.** `POST /api/query/direct` without a JSON body threw an error and returned a 500. It
+  is now refused with *"Query cannot be empty."* The app always sends JSON, so only
+  hand-made requests could reach this.
+- **14.** Malformed JSON, oversized bodies and unknown `/api` paths got Express's HTML error
+  page. They now get the API's JSON (`{ error, code }`: `BAD_JSON`, `TOO_LARGE`,
+  `NOT_FOUND`). Unexpected errors return a generic JSON 500 and are logged with the error's
+  name and code only, never its message. Those requests now also pass through the request
+  log and get the API's security headers, because both now run before the body is read.
+- **15.** The `X-Powered-By` header is switched off.
+
+Backend tests cover each case (69 in all).
 
 ---
 

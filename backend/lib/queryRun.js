@@ -14,7 +14,7 @@ function clientAbortSignal(res) {
  * Statements to execute from a request body: `queries` (array, as the editor
  * sends) or a single `query` string. Returns null when there is nothing to run.
  */
-function statementsFromBody({ queries, query }) {
+function statementsFromBody({ queries, query } = {}) {
   const list = Array.isArray(queries) ? queries : [query]
   const stmts = list.filter(q => typeof q === 'string').map(q => q.trim()).filter(Boolean)
   return stmts.length ? stmts : null

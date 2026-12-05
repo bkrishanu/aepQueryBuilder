@@ -348,6 +348,7 @@ From [OPEN_ITEMS.md](OPEN_ITEMS.md):
 | Browser test run by hand only | `frontend/e2e/run.mjs` (30 checks) against fake Adobe APIs and a fake PostgreSQL server, in CI as *Browser test* |
 | Vercel's function time limit unconfirmed | Confirmed at 300 s, which `QUERY_RUN_TIMEOUT` (280 s) assumes |
 | Production deployed even when CI failed | Vercel's Deployment Checks require all three CI jobs |
+| Long SQL failed with "HTTP 413"; HTML error pages; `X-Powered-By` | 1 MB request bodies with a readable error when exceeded; every API error is JSON; header switched off |
 | Frontend lint warnings | Fixed: the Dataset Explorer derives its per-sandbox view during render instead of copying it in effects; the editor keymap no longer takes a ref; dead code removed |
 
 **Not planned (decided 2026-12-06):** the remaining features — §4.3 saved queries, §4.5 autocomplete,
