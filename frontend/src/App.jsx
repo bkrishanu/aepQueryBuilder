@@ -3,7 +3,7 @@ import { Play, Square, History, ListTree, TextAlignStart } from 'lucide-react'
 import api, { SESSION_EXPIRED, DIRECT_SESSION_EXPIRED, getServerConfig, notifySessionExpired, isSessionError } from './api.js'
 import QueryPane from './QueryPane.jsx'
 import { IconBtn } from './Button.jsx'
-import { isRunShortcut, RUN_SHORTCUT, RUN_SHORTCUT_ARIA, FORMAT_SHORTCUT, FORMAT_SHORTCUT_ARIA } from './sqlStatements.js'
+import { isRunShortcut, isQueryServiceTarget, RUN_SHORTCUT, RUN_SHORTCUT_ARIA, FORMAT_SHORTCUT, FORMAT_SHORTCUT_ARIA } from './sqlStatements.js'
 import { useTheme } from './theme.js'
 import ThemeToggle from './ThemeToggle.jsx'
 import { SessionTimer, SessionWarning } from './Session.jsx'
@@ -441,6 +441,8 @@ export default function App() {
   const queryTarget = () => (connMode === 'direct'
     ? { endpoint: '/query/direct', payload: { host: directHost } }
     : { endpoint: '/query', payload: { SANDBOX_NAME: selectedSandbox } })
+  // block comments nest on plain PostgreSQL, not on Query Service (Format uses it; Run decides per request)
+  const nestedComments = !isQueryServiceTarget(queryTarget().endpoint, queryTarget().payload)
 
   // the active pane's handle when it can start a request, else null (and says why)
   const readyPane = () => {
@@ -688,6 +690,7 @@ export default function App() {
                 initialQuery={savedTabs?.sql[pane.id] ?? ''}
                 onQueryChange={text => handlePaneQueryChange(pane.id, text)}
                 onRunComplete={recordHistory}
+                nestedComments={nestedComments}
                 dark={dark}
               />
             </div>

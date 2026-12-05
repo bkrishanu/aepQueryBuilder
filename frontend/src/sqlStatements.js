@@ -13,7 +13,7 @@
  * (PostgreSQL) a comment opened inside another ends before it does; without it
  * (Query Service) the first closing mark ends the comment.
  */
-function skipBlockComment(text, i, nested) {
+export function skipBlockComment(text, i, nested) {
   if (!nested) {
     const end = text.indexOf('*/', i + 2)
     return end === -1 ? text.length : end + 2

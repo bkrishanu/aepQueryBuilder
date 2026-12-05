@@ -60,3 +60,18 @@ test('splitVerbatim separates code from quotes and comments', () => {
   assert.deepEqual(parts.filter(p => p.verbatim).map(p => p.text), ["'b''c'", '"d"', '-- e', '/* f */', '$$g$$'])
   assert.equal(parts.filter(p => !p.verbatim).map(p => p.text).join(''), 'a   \n  h')
 })
+
+test('Query Service comments: a comment holding "/*" ends at the first */ and survives formatting', () => {
+  assert.equal(formatSql('select 1 as a /* x /* y */; select 2 as b'), 'SELECT\n  1 AS a /* x /* y */;\n\nSELECT\n  2 AS b')
+  // two of them, next to a string that looks like the placeholder
+  const sql = "select '/*aepqb_comment_0*/' as s /* a /* b */, 2 /* c /* d */ from t"
+  assert.equal(formatSql(sql), "SELECT\n  '/*aepqb_comment_0*/' AS s /* a /* b */,\n  2 /* c /* d */\nFROM\n  t")
+})
+
+test('plain PostgreSQL comments nest', () => {
+  assert.equal(formatSql('select 1 /* a /* b */ c */; select 2', { nestedComments: true }), 'SELECT\n  1 /* a /* b */ c */;\n\nSELECT\n  2')
+  // read the PostgreSQL way, this comment never closes: left alone rather than changed
+  assert.throws(() => formatSql('select 1 as a /* x /* y */; select 2 as b', { nestedComments: true }), /left as it is/)
+  assert.deepEqual(splitVerbatim('a /* b /* c */ d */ e', { nestedComments: true }).filter(p => p.verbatim).map(p => p.text), ['/* b /* c */ d */'])
+  assert.deepEqual(splitVerbatim('a /* b /* c */ d */ e').filter(p => p.verbatim).map(p => p.text), ['/* b /* c */'])
+})

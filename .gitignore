@@ -18,6 +18,8 @@ Thumbs.db
 .vscode/
 *.log
 
-# local credential files
+# local credential files (an AEP config holds the client secret)
 config_aep.json
+config_*.json
 *.config.json
+.local-test/

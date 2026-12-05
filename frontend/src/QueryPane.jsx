@@ -121,6 +121,7 @@ async function streamQuery(endpoint, body, signal, onMessage) {
 //        | { error }   — the request itself failed (auth, connection, …)
 const QueryPane = forwardRef(function QueryPane({
   addLog, onExecutingChange, onRun, initialQuery = '', onQueryChange, onRunComplete, dark = false,
+  nestedComments = false, // the target is plain PostgreSQL: block comments nest (see sqlStatements.js)
 }, ref) {
   const [query, setQuery]         = useState(initialQuery)
   const [results, setResults]     = useState(null)
@@ -361,7 +362,8 @@ const QueryPane = forwardRef(function QueryPane({
     let outcome
     let formatSql
     try {
-      ({ formatSql } = await loadSqlFormat())
+      const mod = await loadSqlFormat()
+      formatSql = (sql) => mod.formatSql(sql, { nestedComments })
     } catch {
       addLog('error', 'Could not load the SQL formatter — check your connection and try again.')
       return

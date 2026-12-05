@@ -5,7 +5,7 @@ Last review: 2026-12-06, after the open-item fixes
 
 No open bugs or security issues; one accepted trade-off is left. Items 1–11 were deployed in
 `6082d4b` and `5e9d003`, items 12–15 in `a8cb02f`, all checked on the live site; items 16–18
-came from the review after that and are fixed.
+in `144d5cc` / `6ae9e81`; items 19–20 came from the review after that and are fixed.
 
 | # | Item | Kind | Effort | Status |
 |---|------|------|--------|--------|
@@ -27,6 +27,8 @@ came from the review after that and are fixed.
 | 16 | Some IPv6 forms of private addresses passed the Direct Connection check | Security (defense in depth) | S | **Done** |
 | 17 | Nested block comments split statements in the wrong place on plain PostgreSQL | Functionality | S | **Done** |
 | 18 | An unreachable Redis logged one error per request | Operations | S | **Done** |
+| 19 | Format refused Query Service SQL with `/*` inside a comment | Functionality | S | **Done** |
+| 20 | `.gitignore` missed common names for credential files | Hygiene | S | **Done** |
 
 ---
 
@@ -175,6 +177,20 @@ Backend tests cover each case (69 in all).
   the failures in between, instead of once per request.
 
 Tests: 71 backend, 36 frontend.
+
+### 19–20. Review after `6ae9e81`
+
+- **19.** Format uses sql-formatter, which reads block comments the PostgreSQL way (nested). On
+  Query Service SQL such as `select 1 /* x /* y */; select 2`, it took the comment for unclosed.
+  The safety check left the SQL untouched, so nothing was damaged, but such SQL couldn't be
+  formatted. For Query Service targets, a comment holding another `/*` is now swapped for a
+  placeholder comment while formatting and put back afterwards. The safety check reads
+  comments the target's way too. On a plain-PostgreSQL Direct Connection, comments nest as
+  before.
+- **20.** `.gitignore` now also covers `config_*.json` and `.local-test/`, so a config file
+  saved under another name can't be committed by accident.
+
+Tests: 71 backend, 38 frontend.
 
 ---
 

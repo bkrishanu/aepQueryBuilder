@@ -1,4 +1,5 @@
 import { formatDialect, postgresql } from 'sql-formatter'
+import { skipBlockComment } from './sqlStatements.js'
 
 // ─── SQL formatting ───────────────────────────────────────────────────────────
 // Query Service speaks PostgreSQL on the wire but parses Spark-flavoured SQL
@@ -13,6 +14,12 @@ import { formatDialect, postgresql } from 'sql-formatter'
 // its own output: every string literal, quoted identifier, dollar-quoted block
 // and comment must come back byte-for-byte, and everything else may differ only
 // in whitespace and letter case. If not, it throws and the editor is left alone.
+//
+// Block comments: Query Service ends one at the first */, PostgreSQL lets them
+// nest (see sqlStatements.js), and so does sql-formatter. For Query Service a
+// comment holding another "/*" is therefore swapped for a placeholder comment
+// while formatting and put back afterwards; with { nestedComments: true }
+// (plain PostgreSQL) comments are read the formatter's way.
 
 const OPTIONS = {
   dialect: postgresql,
@@ -34,9 +41,10 @@ const KEEP_SPACE_BEFORE_PAREN = new Set([
 /**
  * Splits SQL into code and "verbatim" pieces: string literals ('…' with '' or
  * backslash escapes, as Query Service reads them), quoted identifiers ("…", `…`),
- * dollar-quoted blocks ($$…$$, $tag$…$tag$), -- line comments and /* *\/ comments.
+ * dollar-quoted blocks ($$…$$, $tag$…$tag$), -- line comments and /* *\/ comments
+ * (nesting only with `nestedComments`).
  */
-export function splitVerbatim(sql) {
+export function splitVerbatim(sql, { nestedComments = false } = {}) {
   const parts = []
   let code = ''
   let i = 0
@@ -63,8 +71,7 @@ export function splitVerbatim(sql) {
       end = sql.indexOf('\n', i)
       if (end === -1) end = sql.length
     } else if (c === '/' && next === '*') {
-      end = sql.indexOf('*/', i + 2)
-      end = end === -1 ? sql.length : end + 2
+      end = skipBlockComment(sql, i, nestedComments)
     } else if (c === '$') {
       const tag = /^\$[A-Za-z_]*\$/.exec(sql.slice(i))
       if (tag) {
@@ -84,8 +91,8 @@ export function splitVerbatim(sql) {
 const AFTER_TABLE_KEYWORD = /\b(?:table|into|view|exists|update)\s+(?:[\w$]+\.)*$/i
 
 /** Undo sql-formatter's "fn (x)" and "a['k'] [0]" spacing in code (never inside quotes). */
-function tidy(sql) {
-  return splitVerbatim(sql).map(p => p.verbatim ? p.text : p.text
+function tidy(sql, options) {
+  return splitVerbatim(sql, options).map(p => p.verbatim ? p.text : p.text
     .replace(/\]\s+\[/g, '][')
     .replace(/([A-Za-z_][\w$]*)[ \t]+\(/g, (m, word, offset, text) =>
       KEEP_SPACE_BEFORE_PAREN.has(word.toLowerCase()) || AFTER_TABLE_KEYWORD.test(text.slice(0, offset)) ? m : `${word}(`),
@@ -93,9 +100,9 @@ function tidy(sql) {
 }
 
 /** Code with its verbatim pieces as separate tokens, whitespace dropped and case folded elsewhere. */
-function fingerprint(sql) {
+function fingerprint(sql, options) {
   const out = []
-  for (const p of splitVerbatim(sql)) {
+  for (const p of splitVerbatim(sql, options)) {
     if (p.verbatim) {
       // a line comment's trailing spaces don't matter; its content does
       out.push(p.text.startsWith('--') ? p.text.trimEnd() : p.text)
@@ -108,25 +115,46 @@ function fingerprint(sql) {
 }
 
 /** True when `after` differs from `before` only in whitespace and case outside quotes and comments. */
-export function sameMeaning(before, after) {
-  const a = fingerprint(before)
-  const b = fingerprint(after)
+export function sameMeaning(before, after, options) {
+  const a = fingerprint(before, options)
+  const b = fingerprint(after, options)
   return a.length === b.length && a.every((t, i) => t === b[i])
+}
+
+/**
+ * For Query Service: `sql` with each block comment that holds another "/*"
+ * replaced by a placeholder comment (sql-formatter would read it as unclosed),
+ * and a function that puts the comments back into formatted text.
+ */
+function holdInnerComments(sql) {
+  const held = []
+  let marker = 'aepqb_comment_'
+  while (sql.includes(marker)) marker += '_'
+  const text = splitVerbatim(sql).map(p =>
+    p.verbatim && p.text.startsWith('/*') && p.text.includes('/*', 2)
+      ? `/*${marker}${held.push(p.text) - 1}*/`
+      : p.text,
+  ).join('')
+  const placeholder = new RegExp(String.raw`/\*${marker}(\d+)\*/`, 'g')
+  return { text, restore: (out) => (held.length ? out.replace(placeholder, (m, n) => held[Number(n)]) : out) }
 }
 
 /**
  * Formats SQL (one or many statements). Throws with a user-facing message when
  * the SQL can't be parsed or formatting would change more than layout and case.
+ * `nestedComments`: the target is plain PostgreSQL, where block comments nest.
  */
-export function formatSql(sql) {
+export function formatSql(sql, { nestedComments = false } = {}) {
+  const options = { nestedComments }
+  const { text, restore } = nestedComments ? { text: sql, restore: (out) => out } : holdInnerComments(sql)
   let out
   try {
-    out = tidy(formatDialect(sql, OPTIONS))
+    out = restore(tidy(formatDialect(text, OPTIONS), options))
   } catch (err) {
     // sql-formatter's parse errors carry a long hint after the first line
     throw new Error(`the SQL could not be parsed (${String(err.message || err).split('\n')[0]})`)
   }
-  if (!sameMeaning(sql, out)) {
+  if (!sameMeaning(sql, out, options)) {
     throw new Error('the formatter would have changed more than spacing and keyword case, so the query was left as it is')
   }
   return out
