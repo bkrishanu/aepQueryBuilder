@@ -3,7 +3,7 @@
 Last review: 2026-12-06, after the open-item fixes
 (see [IMPROVEMENTS.md §6.2](IMPROVEMENTS.md#62-open-item-fixes-2026-12-06)).
 
-No open bugs or security issues; two small items are left. The fixes were deployed in `6082d4b` and checked on the live site.
+No open bugs or security issues; one accepted trade-off is left. The fixes were deployed in `6082d4b` and checked on the live site.
 
 | # | Item | Kind | Effort | Status |
 |---|------|------|--------|--------|
@@ -17,7 +17,7 @@ No open bugs or security issues; two small items are left. The fixes were deploy
 | 8 | Vercel deploys even when CI fails | Process | S | **Done** — Deployment Checks |
 | 9 | Check `/api/*` still works on the first deployment without `backend/vercel.json` | Deployment | — | **Done** |
 | 10 | Ending sessions adds one Redis call per API request | Performance (trade-off) | — | Accepted |
-| 11 | Frontend lint warnings in older code | Code quality | S | Open — optional |
+| 11 | Frontend lint warnings in older code | Code quality | S | **Done** |
 
 ---
 
@@ -72,11 +72,12 @@ message. Each result set is still capped at `QUERY_MAX_ROWS` (10,000).
 
 `frontend/e2e/run.mjs` (`npm run build && npm run test:e2e`) drives the production build in
 headless Chrome or Edge, against the backend with Adobe's APIs faked and the fake
-PostgreSQL server (`backend/test/helpers/e2e-server.js`). It needs no credentials. Its 24
+PostgreSQL server (`backend/test/helpers/e2e-server.js`). It needs no credentials. Its 30
 checks cover:
 
 - headers and the Content-Security-Policy, with no violations or console errors
 - AEP upload, Load Sandboxes and Connect
+- the Dataset Explorer: datasets, merge-policy groups, schemas, Refresh, switching sandboxes
 - Format and running a query
 - both connections surviving a reload
 - **Forget** and **Disconnect** ending the session, so a copied cookie is refused
@@ -102,6 +103,23 @@ the deploy: `GET /api/config` answers, and the full live API check (AEP sign-in,
 queries, Explain, Dataset Explorer, Direct Connection, policy blocks) and the browser test pass.
 A copy of the session cookie is refused after Forget, after signing in again and after Disconnect.
 
+### 11. Frontend lint warnings
+
+`npm run lint` now reports no warnings:
+
+- the unused `sqlHighlightStyle` array in `SqlEditor.jsx` is deleted
+- the editor's keymap looks up each editor's Run and Format handlers in a map updated by
+  an effect, rather than being handed a ref during render
+- `DatasetExplorer.jsx` reads the current sandbox's cached datasets, schemas and merge
+  policies straight from its store as it renders, instead of copying them into state in an
+  effect when the sandbox changes. The load status is tied to the sandbox and reload it
+  belongs to, so a new load shows as loading without the effect resetting it first. New merge
+  policies are expanded when their datasets arrive, not in an effect
+- `public/theme-init.js` uses `catch {}`
+
+The browser test now also covers the Dataset Explorer: the dataset list, the merge-policy
+group, opening a schema, Refresh, and switching sandboxes and back.
+
 ---
 
 ## Still open
@@ -113,22 +131,6 @@ id was ended (one `EXISTS`, typically a few milliseconds from Vercel to Upstash)
 
 **Status:** accepted. A short in-process cache could save the call for repeated requests,
 but it would let an ended session through for the cache's lifetime.
-
-### 11. Frontend lint warnings
-
-`npm run lint` passes, with warnings in code this review didn't change:
-
-- an unused `sqlHighlightStyle` array in `SqlEditor.jsx`
-- a "refs during render" warning in `SqlEditor.jsx`; the ref is only passed to the
-  keymap, not read, so this one is a false alarm
-- three "setState in an effect" warnings in `DatasetExplorer.jsx`, where effects reset state
-  when the sandbox changes
-- an unused catch parameter in `public/theme-init.js`
-
-None of them changes behaviour.
-
-**Option:** delete the unused array and the catch parameter. Restructuring the explorer's
-effects isn't worth the risk for a warning.
 
 ---
 

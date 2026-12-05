@@ -3,7 +3,8 @@
 // fake-postgres.js, so nothing leaves the machine and no credentials are needed.
 //   node test/helpers/e2e-server.js        (PORT, default 4130)
 // AEP mode accepts any config whose CLIENT_SECRET isn't "wrong", offers the
-// sandboxes "prod" and "dev", and connects them to the fake PostgreSQL server;
+// sandboxes "prod" and "dev" (two datasets and a profile snapshot each), and
+// connects them to the fake PostgreSQL server;
 // Direct mode may reach that server on 127.0.0.1. Prints "ready <pg port>"
 // once it answers.
 const { startBackend, mockModule } = require('./backend')
@@ -22,7 +23,7 @@ async function main() {
         ? Promise.reject(httpError(400, { error: 'invalid_client', error_description: 'invalid client_secret parameter' }))
         : Promise.resolve({ data: { access_token: 'fake-token' } })
     },
-    get(url) {
+    get(url, opts) {
       if (url.endsWith('/sandbox-management/sandboxes')) {
         return Promise.resolve({ data: { sandboxes: [{ name: 'prod', title: 'Production', type: 'production' }, { name: 'dev', title: 'Dev' }] } })
       }
@@ -30,7 +31,20 @@ async function main() {
       if (url.endsWith('/query/connection_parameters')) {
         return Promise.resolve({ data: { host: '127.0.0.1', port: pg.port, dbName: 'dev:all', username: 'e2e@AdobeOrg', token: 'pg-token' } })
       }
-      if (url.endsWith('/catalog/dataSets')) return Promise.resolve({ data: {} }) // an empty sandbox
+      if (url.endsWith('/catalog/dataSets')) {
+        // one page per sandbox: two datasets named after it, and a profile snapshot
+        if (opts?.params?.start) return Promise.resolve({ data: {} })
+        const sandbox = opts?.headers?.['x-sandbox-name']
+        return Promise.resolve({ data: {
+          [`${sandbox}-1`]: { name: `${sandbox}_orders`, classification: { managedBy: 'CUSTOMER' }, schemaRef: { id: 'https://ns.adobe.com/e2e/schemas/orders' } },
+          [`${sandbox}-2`]: { name: `${sandbox}_customers`, classification: { managedBy: 'CUSTOMER' }, schemaRef: { id: 'https://ns.adobe.com/e2e/schemas/customers' } },
+          [`${sandbox}-3`]: { name: 'Profile-Snapshot-Export-e2e', classification: { managedBy: 'SYSTEM' }, tags: { unifiedProfile: ['mergePolicyId:mp-e2e'] } },
+        } })
+      }
+      if (url.includes('/ups/config/mergePolicies/')) return Promise.resolve({ data: { name: 'E2E merge policy', default: true } })
+      if (url.includes('/schemaregistry/tenant/schemas/')) {
+        return Promise.resolve({ data: { title: 'E2E schema', properties: { order_id: { type: 'string' }, amount: { type: 'number' } } } })
+      }
       return Promise.reject(new Error(`unexpected GET ${url}`))
     },
     patch: (url) => Promise.reject(new Error(`unexpected PATCH ${url}`)),

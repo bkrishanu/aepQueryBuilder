@@ -77,6 +77,7 @@ try {
 
   browser = await puppeteer.launch({ executablePath, headless: true, args: process.env.CI ? ['--no-sandbox'] : [] })
   const page = await browser.newPage()
+  await page.setViewport({ width: 1400, height: 900 }) // wide enough for the Dataset Explorer panel
   const consoleErrors = []
   page.on('console', m => { if (m.type() === 'error') consoleErrors.push(m.text().slice(0, 200)) })
   page.on('pageerror', e => consoleErrors.push(`pageerror: ${e.message.slice(0, 200)}`))
@@ -100,6 +101,18 @@ try {
   const PILLS = ['Connected', 'Not connected', 'Connecting…', 'Failed']
   const pill = () => page.evaluate((labels) => labels.find(l => [...document.querySelectorAll('span,div')].some(e => e.childElementCount === 0 && e.textContent.trim() === l)), PILLS)
   const waitPill = (label, timeout = 15000) => page.waitForFunction((l) => [...document.querySelectorAll('span,div')].some(e => e.childElementCount === 0 && e.textContent.trim() === l), { timeout }, label).then(() => true, () => false)
+  const clickText = (label) => page.evaluate((label) => {
+    const el = [...document.querySelectorAll('body *')].find(e => e.childElementCount === 0 && e.textContent.trim() === label)
+    el?.click()
+    return !!el
+  }, label)
+  const selectSandbox = async (name) => {
+    await clickButton('Disconnect')
+    await waitPill('Not connected', 5000)
+    await page.select('select', name)
+    await clickButton('Connect')
+    return waitPill('Connected')
+  }
   const directStatus = () => page.evaluate(async () => (await fetch('/api/connect/direct')).status)
 
   // ── page load under the production headers ──
@@ -125,6 +138,16 @@ try {
   await page.reload({ waitUntil: 'networkidle0' })
   check('after reload: AEP connection restored', await waitPill('Connected') && /Connecting to sandbox "dev"/.test(await text()))
   check('after reload: the sandbox is still selected', await page.evaluate(() => document.querySelector('select')?.value) === 'dev')
+
+  // ── Dataset Explorer ──
+  check('Dataset Explorer lists the sandbox datasets', await waitText(/3 datasets/) && /dev_orders/.test(await text()) && /dev_customers/.test(await text()))
+  check('Dataset Explorer groups the profile snapshot under its merge policy, expanded', await waitText(/E2E merge policy/) && /Profile-Snapshot-Export-e2e/.test(await text()))
+  await clickText('dev_orders')
+  check('opening a dataset loads its schema fields', await waitText(/order_id/))
+  const refreshed = await page.evaluate(() => { const b = document.querySelector('button[title="Refresh datasets"]'); b?.click(); return !!b })
+  check('Refresh reloads the datasets and keeps the open schema', refreshed && await waitText(/3 datasets/) && await waitText(/order_id/))
+  check('switching sandbox shows only that sandbox datasets', await selectSandbox('prod') && await waitText(/prod_orders/) && !/dev_orders/.test(await text()))
+  check('switching back shows the first sandbox datasets and open schema again', await selectSandbox('dev') && await waitText(/dev_orders/) && !/prod_orders/.test(await text()) && await waitText(/order_id/))
 
   // ── format, then run from the editor ──
   await page.click('.cm-content')

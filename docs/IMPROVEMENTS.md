@@ -345,8 +345,10 @@ From [OPEN_ITEMS.md](OPEN_ITEMS.md):
 | Cancel diagnostics listed other people's SQL | Only their state and client are returned and logged |
 | A copied session cookie worked until it expired | Sessions carry a random id; Forget, Disconnect and signing in again list it as ended (shared through the Redis store), so copies are refused. Cookies issued before this change have no id and are refused once — sign in again |
 | A run could send hundreds of thousands of rows to the browser | `QUERY_MAX_RUN_ROWS` (50,000) caps the rows of a whole run; result sets it cuts short are marked `runLimit` |
-| Browser test run by hand only | `frontend/e2e/run.mjs` (24 checks) against fake Adobe APIs and a fake PostgreSQL server, in CI as *Browser test* |
+| Browser test run by hand only | `frontend/e2e/run.mjs` (30 checks) against fake Adobe APIs and a fake PostgreSQL server, in CI as *Browser test* |
 | Vercel's function time limit unconfirmed | Confirmed at 300 s, which `QUERY_RUN_TIMEOUT` (280 s) assumes |
+| Production deployed even when CI failed | Vercel's Deployment Checks require all three CI jobs |
+| Frontend lint warnings | Fixed: the Dataset Explorer derives its per-sandbox view during render instead of copying it in effects; the editor keymap no longer takes a ref; dead code removed |
 
 **Not planned (decided 2026-12-06):** the remaining features — §4.3 saved queries, §4.5 autocomplete,
 §4.6 Direct explorer, §4.11 charts, the rest of §4.13 shortcuts — and the dataset metadata columns in

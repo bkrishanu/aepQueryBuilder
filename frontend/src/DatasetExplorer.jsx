@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useMemo, useCallback, useDeferredValue, useLayoutEffect } from 'react'
+import { useState, useRef, useEffect, useMemo, useCallback, useDeferredValue, useLayoutEffect, useReducer } from 'react'
 import api, { isSessionError, notifySessionExpired } from './api.js'
 import {
   ChevronRight, Search, X, RefreshCw, Copy, Check, LoaderCircle, Database, UserCheck,
@@ -25,6 +25,8 @@ const GROUPS = [
   { key: 'g:segsnaps',   label: 'Segment Snapshot',    icon: Users,     iconClass: 'text-sky-600',     match: d => d.kind === 'segmentSnapshot', trailing: true },
 ]
 const SNAPSHOT_GROUP = { key: 'g:snapshots', label: 'Profile Snapshots', icon: Camera, iconClass: 'text-indigo-600' }
+const NO_DATASETS = []
+const NO_ENTRIES = {}
 const NO_POLICY = '__none__'          // snapshot datasets without a mergePolicyId tag
 
 const isSnapshot = (d) => d.kind === 'snapshot'
@@ -132,23 +134,32 @@ function Highlight({ text, query }) {
 export default function DatasetExplorer({ credentials, addLog, collapsed = false, onToggleCollapsed }) {
   const credKey = credentials ? `${credentials.IMS_ORG}|${credentials.SANDBOX_NAME}` : ''
 
-  // credKey → { creds, datasets, schemas, scrollTop }
-  const store    = useRef(new Map())
+  // credKey → { creds, datasets, schemas, mergePolicies, scrollTop }. The one
+  // source of truth: the tree reads the current key's entry as it renders, and
+  // every write replaces the entry's lists rather than changing them in place.
+  const [store]  = useState(() => new Map())
   const keyRef   = useRef(credKey)
   const inflight = useRef(new Set())                        // `${credKey}|${schemaId}` (de-dupe)
   const entry = useCallback((key) => {
-    let e = store.current.get(key)
-    if (!e) { e = { creds: null, datasets: [], schemas: {}, mergePolicies: {}, scrollTop: 0 }; store.current.set(key, e) }
+    let e = store.get(key)
+    if (!e) { e = { creds: null, datasets: [], schemas: {}, mergePolicies: {}, scrollTop: 0 }; store.set(key, e) }
     return e
-  }, [])
+  }, [store])
+  // re-render after a write to the current key's entry
+  const [, storeChanged] = useReducer(n => n + 1, 0)
 
-  // mirrors of the current key's store entry
-  const [datasets, setDatasets]   = useState([])
-  const [schemas, setSchemas]     = useState({})            // schemaId → { status, fields?, error?, stale? }
-  const [mergePolicies, setMergePolicies] = useState({})    // id → { name, default, isActiveOnEdge } | { error }
-  const [loadState, setLoadState] = useState('idle')        // idle | loading | done | error
-  const [loadError, setLoadError] = useState('')
+  const current       = credKey ? store.get(credKey) : undefined
+  const datasets      = current?.datasets ?? NO_DATASETS
+  const schemas       = current?.schemas ?? NO_ENTRIES       // schemaId → { status, fields?, error?, stale? }
+  const mergePolicies = current?.mergePolicies ?? NO_ENTRIES // id → { name, default, isActiveOnEdge } | { error }
+
+  // Load status of one dataset load: `key` is the sandbox and reload it
+  // belongs to, so a new load reads as loading until it reports.
   const [reloadTick, setReloadTick] = useState(0)
+  const loadKey = `${credKey}#${reloadTick}`
+  const [load, setLoad] = useState({ key: null, state: 'idle', error: '' })
+  const loadState = !credKey ? 'idle' : load.key === loadKey ? load.state : 'loading' // idle | loading | done | error
+  const loadError = load.key === loadKey ? load.error : ''
 
   const [expanded, setExpanded]   = useState(() => new Set([...GROUPS.map(g => g.key), SNAPSHOT_GROUP.key]))
   const expandedRef               = useRef(expanded)
@@ -162,21 +173,36 @@ export default function DatasetExplorer({ credentials, addLog, collapsed = false
   const [toast, setToast]         = useState(null)
   const toastTimer                = useRef(null)
 
-  // Writes go to the store first; the React state mirrors only the active key,
-  // so a late response from a previous sandbox never leaks into the current one.
+  // merge policy nodes start expanded the first time they appear; after that
+  // the user's expand/collapse choice is kept
+  const seenPolicies = useRef(new Set())
+  const expandNewPolicies = useCallback((list) => {
+    const fresh = []
+    for (const d of list) {
+      if (!isSnapshot(d)) continue
+      const k = policyKey(d.mergePolicyId || NO_POLICY)
+      if (!seenPolicies.current.has(k)) { seenPolicies.current.add(k); fresh.push(k) }
+    }
+    if (fresh.length) setExpanded(prev => new Set([...prev, ...fresh]))
+  }, [])
+
+  // Writes go to the store; only a write to the active key re-renders, and the
+  // tree reads only the active key's entry, so a late response from a previous
+  // sandbox never leaks into the current one.
   const commitDatasets = useCallback((key, list) => {
     entry(key).datasets = list
-    if (key === keyRef.current) setDatasets(list)
-  }, [entry])
+    expandNewPolicies(list)
+    if (key === keyRef.current) storeChanged()
+  }, [entry, expandNewPolicies])
   const commitSchemas = useCallback((key, fn) => {
     const e = entry(key)
     e.schemas = fn(e.schemas)
-    if (key === keyRef.current) setSchemas(e.schemas)
+    if (key === keyRef.current) storeChanged()
   }, [entry])
   const commitMergePolicies = useCallback((key, policies) => {
     const e = entry(key)
     e.mergePolicies = { ...e.mergePolicies, ...policies }
-    if (key === keyRef.current) setMergePolicies(e.mergePolicies)
+    if (key === keyRef.current) storeChanged()
   }, [entry])
 
   useEffect(() => {
@@ -185,14 +211,11 @@ export default function DatasetExplorer({ credentials, addLog, collapsed = false
   useEffect(() => { expandedRef.current = expanded }, [expanded])
 
   // ── switch to the current key's cached state ─────────────────────────────
+  // (the tree already renders the new key's entry; this restores its scroll)
   const pendingScroll = useRef(null)
   useEffect(() => {
     keyRef.current = credKey
-    const e = credKey ? entry(credKey) : null
-    setDatasets(e?.datasets || [])
-    setSchemas(e?.schemas || {})
-    setMergePolicies(e?.mergePolicies || {})
-    pendingScroll.current = e ? e.scrollTop : null
+    pendingScroll.current = credKey ? entry(credKey).scrollTop : null
   }, [credKey, entry])
 
   // ── schema loading (lazy, cached, de-duplicated) ─────────────────────────
@@ -229,15 +252,14 @@ export default function DatasetExplorer({ credentials, addLog, collapsed = false
   // Previously loaded datasets stay visible during a reload; each page merges
   // over them, and the final list replaces them once the stream completes.
   useEffect(() => {
-    if (!credKey) { setLoadState('idle'); return }
+    if (!credKey) return
     const key = credKey
+    const thisLoad = `${key}#${reloadTick}` // = loadKey while this load is current
     const e = entry(key)
     const previous = e.datasets
     const ctrl = new AbortController()
     const byId = new Map()
 
-    setLoadState('loading')
-    setLoadError('')
     addLog('info', `Dataset explorer: loading datasets for sandbox "${e.creds.SANDBOX_NAME}"…`)
 
     // cached schemas go stale; refresh the ones currently on screen right away
@@ -285,7 +307,7 @@ export default function DatasetExplorer({ credentials, addLog, collapsed = false
           } else if (msg.type === 'done') {
             finished = true
             commitDatasets(key, Array.from(byId.values()))
-            setLoadState('done')
+            setLoad({ key: thisLoad, state: 'done', error: '' })
             addLog('info', `Dataset explorer: ${byId.size} dataset(s) loaded (${msg.scanned} scanned).`)
           } else if (msg.type === 'error') {
             throw new Error(msg.error)
@@ -305,8 +327,7 @@ export default function DatasetExplorer({ credentials, addLog, collapsed = false
         if (!finished) throw new Error('Dataset stream ended unexpectedly.')
       } catch (err) {
         if (ctrl.signal.aborted) return
-        setLoadState('error')
-        setLoadError(err.message)
+        setLoad({ key: thisLoad, state: 'error', error: err.message })
         addLog('error', `Dataset explorer: ${err.message}`)
       }
     })()
@@ -337,18 +358,6 @@ export default function DatasetExplorer({ credentials, addLog, collapsed = false
     return () => clearTimeout(t)
   }, [justOpened])
 
-  // merge policy nodes start expanded the first time they appear; after that
-  // the user's expand/collapse choice is kept
-  const seenPolicies = useRef(new Set())
-  useEffect(() => {
-    const fresh = []
-    for (const d of datasets) {
-      if (!isSnapshot(d)) continue
-      const k = policyKey(d.mergePolicyId || NO_POLICY)
-      if (!seenPolicies.current.has(k)) { seenPolicies.current.add(k); fresh.push(k) }
-    }
-    if (fresh.length) setExpanded(prev => new Set([...prev, ...fresh]))
-  }, [datasets])
 
   // ── copy + toast ─────────────────────────────────────────────────────────
   const handleCopy = useCallback(async (text) => {

@@ -143,50 +143,19 @@ const makeTheme = (c, dark) => EditorView.theme(
 const lightTheme = makeTheme(PALETTES.light, false)
 const darkTheme  = [makeTheme(PALETTES.dark, true), syntaxHighlighting(oneDarkHighlightStyle)]
 
-// SQL token colours — DBeaver style on white background
-const sqlHighlightStyle = [
-  // keywords  (SELECT, FROM, WHERE, …)
-  { tag: 'keyword', color: '#0000cd', fontWeight: 'bold' },
-  // type keywords (INT, VARCHAR, …)
-  { tag: 'typeName', color: '#0000cd', fontWeight: 'bold' },
-  // built-in functions
-  { tag: 'function(name)', color: '#007080' },
-  { tag: 'variableName', color: '#1f2328' },
-  // strings
-  { tag: 'string', color: '#a31515' },
-  { tag: 'string2', color: '#a31515' },
-  // numbers
-  { tag: 'number', color: '#008000' },
-  // comments
-  { tag: 'comment', color: '#5f7a5f', fontStyle: 'italic' },
-  { tag: 'lineComment', color: '#5f7a5f', fontStyle: 'italic' },
-  { tag: 'blockComment', color: '#5f7a5f', fontStyle: 'italic' },
-  // operators  (=, >, <, *, …)
-  { tag: 'operator', color: '#0000ff' },
-  { tag: 'compareOperator', color: '#0000ff' },
-  // punctuation / separators
-  { tag: 'punctuation', color: '#555555' },
-  { tag: 'separator', color: '#555555' },
-  // identifiers / schema names
-  { tag: 'name', color: '#1f2328' },
-  { tag: 'propertyName', color: '#1f2328' },
-  // special literals (NULL, TRUE, FALSE)
-  { tag: 'bool', color: '#7b00d4', fontWeight: 'bold' },
-  { tag: 'null', color: '#7b00d4', fontWeight: 'bold' },
-]
-
 // Ctrl+Enter / Cmd+Enter → run. Highest precedence: the default keymap binds
 // Mod-Enter to "insert blank line". Ctrl+Shift+F / Cmd+Shift+F → format.
-// Takes a ref to { onRun, onFormat }, read only when a key is pressed, so the
-// keymap never goes stale.
-const runKeymap = (handlersRef) => {
-  const run = () => { handlersRef.current.onRun?.(); return true }
+// The keys look up the editor's current { onRun, onFormat } when pressed (each
+// SqlEditor keeps its entry up to date), so the keymap never goes stale.
+const editorHandlers = new WeakMap() // EditorView → { onRun, onFormat }
+const runKeymap = (() => {
+  const run = (view) => { editorHandlers.get(view)?.onRun?.(); return true }
   return Prec.highest(keymap.of([
     { key: 'Mod-Enter', run },
     { key: 'Ctrl-Enter', run },
-    { key: 'Mod-Shift-f', run: () => { handlersRef.current.onFormat?.(); return true } },
+    { key: 'Mod-Shift-f', run: (view) => { editorHandlers.get(view)?.onFormat?.(); return true } },
   ]))
-}
+})()
 
 /**
  * Formats the selection, or the whole document when nothing is selected, as one
@@ -295,8 +264,11 @@ function applyError(view, error) {
  */
 const SqlEditor = forwardRef(function SqlEditor({ value, onChange, placeholder, onRun, onFormat, error, dark = false }, ref) {
   const cmRef = useRef(null)
-  const handlersRef = useRef({ onRun, onFormat })
-  useLayoutEffect(() => { handlersRef.current = { onRun, onFormat } })
+  // the handlers the keymap calls; set again when the editor is created (below)
+  useLayoutEffect(() => {
+    const view = cmRef.current?.view
+    if (view) editorHandlers.set(view, { onRun, onFormat })
+  })
 
   useImperativeHandle(ref, () => ({
     getStatementsToRun() {
@@ -327,7 +299,7 @@ const SqlEditor = forwardRef(function SqlEditor({ value, onChange, placeholder, 
     dark ? darkTheme : lightTheme,
     errorField,
     EditorView.lineWrapping,
-    runKeymap(handlersRef),
+    runKeymap,
   ], [dark])
 
   return (
@@ -337,7 +309,10 @@ const SqlEditor = forwardRef(function SqlEditor({ value, onChange, placeholder, 
       onChange={onChange}
       placeholder={placeholder}
       extensions={extensions}
-      onCreateEditor={view => applyError(view, errorRef.current)}
+      onCreateEditor={view => {
+        editorHandlers.set(view, { onRun, onFormat })
+        applyError(view, errorRef.current)
+      }}
       theme="none"        // we supply our own theme above
       basicSetup={{
         lineNumbers: true,
