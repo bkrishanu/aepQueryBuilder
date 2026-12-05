@@ -46,6 +46,10 @@ function describeSet(set) {
 // (the Query Service API lookup retries for ~10s, then the batch job stops).
 const CANCEL_CONFIRM_MS = 30000
 
+// How to split the editor's SQL for this target: block comments nest on plain
+// PostgreSQL, not on Query Service (see sqlStatements.js).
+const splitOptions = (endpoint, payload) => ({ nestedComments: !isQueryServiceTarget(endpoint, payload) })
+
 /**
  * POST a run to /api/query or /api/query/direct and read its NDJSON stream,
  * calling onMessage for each message ('started' | 'statement' | 'done' | 'error').
@@ -271,7 +275,8 @@ const QueryPane = forwardRef(function QueryPane({
   // under the cursor). The editor text, results and error marks are untouched.
   const runExplain = async (endpoint, payload) => {
     if (explainRef.current) return
-    const plan = editorRef.current?.getStatementsToRun() ?? { statements: splitStatements(query) }
+    const split = splitOptions(endpoint, payload)
+    const plan = editorRef.current?.getStatementsToRun(split) ?? { statements: splitStatements(query, 0, split) }
     const statements = plan.statements.map(s => s.text.replace(/;\s*$/, '').trim()).filter(Boolean)
     if (!statements.length) { addLog('warn', 'Query is empty — nothing to explain.'); return }
     const queries = statements.map(s => (/^\s*explain\b/i.test(s) ? s : `EXPLAIN ${s}`))
@@ -386,7 +391,8 @@ const QueryPane = forwardRef(function QueryPane({
     format,
     execute: async (endpoint, payload) => {
       if (runningRef.current) return // a run is in flight — ignore repeated Run / Ctrl+Enter
-      const plan = editorRef.current?.getStatementsToRun() ?? { statements: splitStatements(query) }
+      const split = splitOptions(endpoint, payload)
+      const plan = editorRef.current?.getStatementsToRun(split) ?? { statements: splitStatements(query, 0, split) }
       const statements = plan.statements.map(s => s.text)
       if (!statements.length) { addLog('warn', 'Query is empty.'); return }
 

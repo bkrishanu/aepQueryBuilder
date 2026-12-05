@@ -303,10 +303,12 @@ test('signing in again ends the session it replaces', async () => {
   assert.equal((await api.request('GET', '/session')).status, 200)
 })
 
-test('only INSERT INTO and CTAS go to the Query Service cancel API; leading comments, nested too, are skipped', () => {
+test('only INSERT INTO and CTAS go to the Query Service cancel API; leading comments are skipped as Query Service reads them', () => {
   const { isQsCancellable } = require('../routes/cancel')
-  assert.ok(isQsCancellable('-- note\n/* a /* b */ c */ insert into t select 1'))
+  assert.ok(isQsCancellable('-- note\n/* a */ insert into t select 1'))
+  // Query Service ends a block comment at the first */
+  assert.ok(isQsCancellable('/* a /* b */ insert into t select 1'))
   assert.ok(isQsCancellable('create table t as select 1'))
-  assert.ok(!isQsCancellable('/* a /* b */ insert into x */ select 1'))
+  assert.ok(!isQsCancellable('select 1'))
   assert.ok(!isQsCancellable('/* unclosed insert into t'))
 })

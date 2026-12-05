@@ -1,14 +1,23 @@
 // ─── SQL statement splitting & resolution ────────────────────────────────────
 // Statements end at a semicolon. Semicolons inside string literals, quoted
-// identifiers, dollar-quoted bodies and comments (block comments may nest) are
-// not boundaries. A final
+// identifiers, dollar-quoted bodies and comments are not boundaries. A final
 // statement without a semicolon is still accepted.
+//
+// Block comments: Query Service ends one at the first */ (checked against the
+// live service: "/* a /* b */" is a whole comment there), while PostgreSQL lets
+// them nest ("/* a /* b */ c */"). Splitting follows Query Service unless told
+// the target is plain PostgreSQL ({ nestedComments: true }).
 
 /**
- * Index just past the end of the block comment opened at `i`. Block comments
- * nest, as in PostgreSQL: a comment opened inside another ends before it does.
+ * Index just past the end of the block comment opened at `i`. With `nested`
+ * (PostgreSQL) a comment opened inside another ends before it does; without it
+ * (Query Service) the first closing mark ends the comment.
  */
-function skipBlockComment(text, i) {
+function skipBlockComment(text, i, nested) {
+  if (!nested) {
+    const end = text.indexOf('*/', i + 2)
+    return end === -1 ? text.length : end + 2
+  }
   let depth = 0
   for (let j = i; j < text.length - 1; j++) {
     if (text[j] === '/' && text[j + 1] === '*') { depth++; j++ }
@@ -39,8 +48,9 @@ function skipQuoted(text, i, quote) {
  * Split SQL text into statements: [{ text, from, to }], where from/to are
  * offsets into the original document (`offset` is added to positions in `text`).
  * Segments holding only whitespace or comments are dropped.
+ * `nestedComments`: block comments nest, as on plain PostgreSQL (see above).
  */
-export function splitStatements(text, offset = 0) {
+export function splitStatements(text, offset = 0, { nestedComments = false } = {}) {
   const out = []
   let start = 0
   let hasCode = false
@@ -63,7 +73,7 @@ export function splitStatements(text, offset = 0) {
       const nl = text.indexOf('\n', i)
       i = nl === -1 ? text.length : nl
     } else if (c === '/' && next === '*') {
-      i = skipBlockComment(text, i)
+      i = skipBlockComment(text, i, nestedComments)
     } else if (c === "'" || c === '"' || c === '`') {
       hasCode = true
       i = skipQuoted(text, i, c)
@@ -110,14 +120,15 @@ function statementAtCursor(doc, stmts, cursor) {
  *   - one statement total  → that statement                     (mode 'single')
  *   - several statements   → the statement under the cursor     (mode 'cursor')
  * Returns { mode, statements: [{ text, from, to }] } — statements may be empty.
+ * `options` go to splitStatements.
  */
-export function resolveStatements(doc, selFrom, selTo) {
+export function resolveStatements(doc, selFrom, selTo, options) {
   if (selFrom !== selTo) {
     const from = Math.min(selFrom, selTo)
-    const selected = splitStatements(doc.slice(from, Math.max(selFrom, selTo)), from)
+    const selected = splitStatements(doc.slice(from, Math.max(selFrom, selTo)), from, options)
     if (selected.length) return { mode: 'selection', statements: selected }
   }
-  const stmts = splitStatements(doc)
+  const stmts = splitStatements(doc, 0, options)
   if (stmts.length <= 1) return { mode: 'single', statements: stmts }
   return { mode: 'cursor', statements: [statementAtCursor(doc, stmts, selFrom)] }
 }
@@ -139,7 +150,7 @@ export const isRunShortcut = (e) => e.key === 'Enter' && (e.ctrlKey || (IS_MAC &
 // Query Service ignores the Postgres cancel signal, and its API can cancel only
 // "batch queries issued over HTTP and CTAS or INSERT INTO queries" — a SELECT
 // sent from a SQL client always runs to completion.
-/** `sql` without its leading whitespace and comments (block comments may nest). */
+/** `sql` without its leading whitespace and comments, read as Query Service does. */
 function stripLeadingNoise(sql) {
   let i = 0
   for (;;) {
@@ -148,7 +159,7 @@ function stripLeadingNoise(sql) {
       const nl = sql.indexOf('\n', i)
       i = nl === -1 ? sql.length : nl + 1
     } else if (sql.startsWith('/*', i)) {
-      i = skipBlockComment(sql, i)
+      i = skipBlockComment(sql, i, false)
     } else {
       return sql.slice(i)
     }

@@ -271,11 +271,12 @@ const SqlEditor = forwardRef(function SqlEditor({ value, onChange, placeholder, 
   })
 
   useImperativeHandle(ref, () => ({
-    getStatementsToRun() {
+    /** `options` go to splitStatements (e.g. { nestedComments } for plain PostgreSQL). */
+    getStatementsToRun(options) {
       const view = cmRef.current?.view
-      if (!view) return { mode: 'single', statements: splitStatements(value) }
+      if (!view) return { mode: 'single', statements: splitStatements(value, 0, options) }
       const { from, to } = view.state.selection.main
-      return resolveStatements(view.state.doc.toString(), from, to)
+      return resolveStatements(view.state.doc.toString(), from, to, options)
     },
     /** See formatInView; null when the editor isn't mounted. */
     format(formatSql) {

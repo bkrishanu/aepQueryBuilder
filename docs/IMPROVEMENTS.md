@@ -349,7 +349,7 @@ From [OPEN_ITEMS.md](OPEN_ITEMS.md):
 | Vercel's function time limit unconfirmed | Confirmed at 300 s, which `QUERY_RUN_TIMEOUT` (280 s) assumes |
 | Production deployed even when CI failed | Vercel's Deployment Checks require all three CI jobs |
 | Long SQL failed with "HTTP 413"; HTML error pages; `X-Powered-By` | 1 MB request bodies with a readable error when exceeded; every API error is JSON; header switched off |
-| IPv6 forms of private addresses (NAT64, 6to4, …); nested comments split statements; Redis-down log flood | All refused; the splitter and cancel check track comment nesting; failures logged once a minute |
+| IPv6 forms of private addresses (NAT64, 6to4, …); nested comments split statements on plain PostgreSQL; Redis-down log flood | All refused; the splitter nests block comments only for plain-PostgreSQL targets (Query Service ends a comment at the first `*/`, checked live); failures logged once a minute |
 | Frontend lint warnings | Fixed: the Dataset Explorer derives its per-sandbox view during render instead of copying it in effects; the editor keymap no longer takes a ref; dead code removed |
 
 **Not planned (decided 2026-12-06):** the remaining features — §4.3 saved queries, §4.5 autocomplete,

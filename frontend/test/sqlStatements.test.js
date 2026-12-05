@@ -19,11 +19,20 @@ test("doubled quotes and E'' backslash escapes stay inside the literal", () => {
   assert.deepEqual(texts("select E'a\\';b'; select 2"), ["select E'a\\';b';", 'select 2'])
 })
 
-test('block comments nest, as in PostgreSQL', () => {
-  assert.deepEqual(texts('select 1 /* a /* b; */ c; */; select 2'), ['select 1 /* a /* b; */ c; */;', 'select 2'])
+test('by default a block comment ends at the first */, as on Query Service', () => {
+  // checked against the live service: "/* a /* b */" is a whole comment there
+  assert.deepEqual(texts('select 1 /* a /* b */; select 2'), ['select 1 /* a /* b */;', 'select 2'])
   assert.deepEqual(texts('select /**/ 1; select 2'), ['select /**/ 1;', 'select 2'])
+})
+
+test('for plain PostgreSQL, block comments nest', () => {
+  const pg = (sql) => splitStatements(sql, 0, { nestedComments: true }).map(s => s.text)
+  assert.deepEqual(pg('select 1 /* a /* b; */ c; */; select 2'), ['select 1 /* a /* b; */ c; */;', 'select 2'])
+  assert.deepEqual(pg('select /**/ 1; select 2'), ['select /**/ 1;', 'select 2'])
   // an unclosed comment runs to the end
-  assert.deepEqual(texts('select 1; /* a /* b */ ; select 2'), ['select 1;'])
+  assert.deepEqual(pg('select 1; /* a /* b */ ; select 2'), ['select 1;'])
+  // resolveStatements passes the option on
+  assert.equal(resolveStatements('select 1 /* a /* b; */ c */', 0, 0, { nestedComments: true }).statements.length, 1)
 })
 
 test('segments holding only whitespace or comments are dropped', () => {
@@ -55,9 +64,8 @@ test('Query Service can cancel only INSERT INTO and CREATE TABLE AS', () => {
   assert.ok(isQsCancellable('-- note\n/* x */ CREATE TABLE t AS select 1'))
   assert.ok(!isQsCancellable('select * from t'))
   assert.ok(!isQsCancellable('create table t (a int)'))
-  // a leading comment holding another comment is skipped as a whole
-  assert.ok(isQsCancellable('/* a /* b */ insert into x */ insert into t select 1'))
-  assert.ok(!isQsCancellable('/* a /* b */ insert into x */ select 1'))
+  // leading comments are read as Query Service reads them: the first */ ends one
+  assert.ok(isQsCancellable('/* a /* b */ insert into t select 1'))
   assert.ok(!isQsCancellable('/* unclosed insert into t'))
 })
 

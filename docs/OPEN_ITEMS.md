@@ -25,7 +25,7 @@ came from the review after that and are fixed.
 | 14 | Bad requests and unknown `/api` paths got HTML error pages | API consistency | S | **Done** |
 | 15 | `X-Powered-By: Express` sent on every response | Security hygiene | S | **Done** |
 | 16 | Some IPv6 forms of private addresses passed the Direct Connection check | Security (defense in depth) | S | **Done** |
-| 17 | Nested block comments split statements in the wrong place | Functionality | S | **Done** |
+| 17 | Nested block comments split statements in the wrong place on plain PostgreSQL | Functionality | S | **Done** |
 | 18 | An unreachable Redis logged one error per request | Operations | S | **Done** |
 
 ---
@@ -157,14 +157,24 @@ Backend tests cover each case (69 in all).
   reserved ranges (`fec0::/10`, `100::/64`, documentation ranges) were missing. All are refused
   now. Only Adobe's own hosts are allowed by default, so this mattered only if
   `DIRECT_ALLOWED_HOSTS` were widened.
-- **17.** PostgreSQL lets block comments nest (`/* a /* b */ c */`). The editor ended a comment at
-  the first `*/`, so a `;` after it split the statement and a broken fragment ran on its own.
-  The splitter now tracks the nesting, and so does the check that decides whether Query
-  Service's API can cancel a statement (in the editor and on the server).
+- **17.** Block comments are read differently by the two kinds of target:
+  - PostgreSQL lets them nest (`/* a /* b */ c */`).
+  - Query Service ends one at the first `*/`. A live check found this: `/* a /* b */` is a
+    whole comment there, and the nested form is a syntax error.
+
+  The editor used to apply Query Service's rule everywhere, so on a plain-PostgreSQL Direct
+  Connection a `;` inside a nested comment split the statement. The splitter now nests block
+  comments only when Run or Explain targets plain PostgreSQL. AEP mode and Direct hosts on
+  `adobe.io` keep Query Service's rule. The check that decides whether Query Service's API can
+  cancel a statement always uses Query Service's rule.
+
+  The first version of this fix (`144d5cc`) nested comments for every target. Testing it on
+  the live site against Query Service showed that was wrong, and it was corrected the same
+  day.
 - **18.** While Redis is unreachable, the ended-session check logs once a minute, with a count of
   the failures in between, instead of once per request.
 
-Tests: 71 backend, 35 frontend.
+Tests: 71 backend, 36 frontend.
 
 ---
 
