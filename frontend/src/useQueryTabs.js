@@ -62,18 +62,36 @@ export function useQueryTabs() {
   // ── tab persistence ──────────────────────────────────────────────────────
   // Saved on every tab change, shortly after typing stops, and when the page
   // is hidden or closed. Only names, SQL, order and the active tab are kept.
+  // Several browser tabs of the app share one saved copy, so:
+  //   - a browser tab writes only when something changed in it since it last
+  //     saved — an idle one (closed last, say) never overwrites the others' work;
+  //   - SQL of a query tab not edited here is taken from the saved copy, so
+  //     edits another browser tab saved to it are kept.
   const tabsRef = useRef({ panes, activePane })
   useLayoutEffect(() => { tabsRef.current = { panes, activePane } })
   const persistTimer = useRef(0)
+  const dirty = useRef(false)          // changes not saved yet
+  const edited = useRef(new Set())     // pane ids whose SQL was edited in this browser tab
   const persistTabs = useCallback(() => {
     clearTimeout(persistTimer.current)
+    if (!dirty.current) return
+    dirty.current = false
+    const stored = loadSavedTabs()?.sql ?? {}
     const { panes: ps, activePane: active } = tabsRef.current
+    const sqlOf = (id) => (edited.current.has(id) || !(id in stored) ? paneSql.current[id] ?? '' : stored[id])
     saveJSON(STORAGE_KEYS.tabs, {
-      tabs: ps.map(p => ({ id: p.id, name: p.label, custom: !!p.custom, sql: paneSql.current[p.id] ?? '' })),
+      tabs: ps.map(p => ({ id: p.id, name: p.label, custom: !!p.custom, sql: sqlOf(p.id) })),
       active,
     })
   }, [])
-  useEffect(() => { persistTabs() }, [panes, activePane, persistTabs])
+  // the tab list or active tab changed here (not just loaded)
+  const lastTabs = useRef({ panes, activePane })
+  useEffect(() => {
+    if (lastTabs.current.panes === panes && lastTabs.current.activePane === activePane) return
+    lastTabs.current = { panes, activePane }
+    dirty.current = true
+    persistTabs()
+  }, [panes, activePane, persistTabs])
   useEffect(() => {
     window.addEventListener('pagehide', persistTabs)
     return () => window.removeEventListener('pagehide', persistTabs)
@@ -81,6 +99,8 @@ export function useQueryTabs() {
 
   const handlePaneQueryChange = (id, text) => {
     paneSql.current[id] = text
+    edited.current.add(id)
+    dirty.current = true
     clearTimeout(persistTimer.current)
     persistTimer.current = setTimeout(persistTabs, 400)
   }
@@ -104,7 +124,8 @@ export function useQueryTabs() {
     // relabel default names to keep them tidy; renamed tabs keep their names
     const relabeled = newPanes.map((p, i) => (p.custom ? p : { ...p, label: `Query ${i + 1}` }))
     setPanes(relabeled)
-    setActivePane(Math.min(idx, relabeled.length - 1))
+    // the tab you are in stays selected; closing it selects its neighbour
+    setActivePane(idx < activePane ? activePane - 1 : idx === activePane ? Math.min(idx, relabeled.length - 1) : activePane)
   }
 
   // Rename: double-click a tab (or F2). An empty name restores the default.

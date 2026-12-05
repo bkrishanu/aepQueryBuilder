@@ -42,7 +42,7 @@ export default function ConsolePanel({ logs, onClear }) {
           <span className="text-slate-600">No entries yet.</span>
         )}
         {logs.map((entry, i) => (
-          <div key={i} className="flex gap-3 leading-5">
+          <div key={entry.id ?? i} className="flex gap-3 leading-5">
             <span className="text-slate-500 shrink-0 tabular-nums">{entry.ts}</span>
             <span className={
               entry.level === 'error' ? 'text-red-400 shrink-0' :

@@ -20,6 +20,17 @@ export const isDirectSessionError = (status, body) => status === 401 && body?.co
 
 export const notifyDirectSessionExpired = () => window.dispatchEvent(new Event(DIRECT_SESSION_EXPIRED))
 
+// The cookies are shared by every tab of the browser: connecting in another tab
+// replaces the connection this one shows. Requests name the connection they
+// expect (expectOrg, or expect for Direct) and get 409 CONNECTION_CHANGED when
+// the cookie now holds another; CONNECTION_CHANGED is broadcast so the app shows
+// this tab as disconnected instead of running anything on the other connection.
+export const CONNECTION_CHANGED = 'aep:connection-changed'
+
+export const isConnectionChanged = (status, body) => status === 409 && body?.code === 'CONNECTION_CHANGED'
+
+export const notifyConnectionChanged = () => window.dispatchEvent(new Event(CONNECTION_CHANGED))
+
 const api = axios.create({ baseURL: '/api', withCredentials: true })
 
 api.interceptors.response.use(undefined, (err) => {
@@ -28,6 +39,7 @@ api.interceptors.response.use(undefined, (err) => {
   const probe = err.config?.method === 'get' && ['/session', '/connect/direct'].includes(err.config?.url)
   if (!probe && isSessionError(err.response?.status, err.response?.data)) notifySessionExpired()
   if (!probe && isDirectSessionError(err.response?.status, err.response?.data)) notifyDirectSessionExpired()
+  if (isConnectionChanged(err.response?.status, err.response?.data)) notifyConnectionChanged()
   return Promise.reject(err)
 })
 

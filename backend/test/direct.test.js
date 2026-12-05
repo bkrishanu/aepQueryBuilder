@@ -117,6 +117,29 @@ pgTest('host and password in the body are ignored: the cookie decides', {}, asyn
   assert.equal(r.results[0]?.status, 'success')
 })
 
+pgTest('dates, times and timestamps come back exactly as the database sent them', {}, async () => {
+  const r = await api.query('/query/direct', { queries: ['select dates'] })
+  assert.equal(r.results[0]?.status, 'success', JSON.stringify(r.results))
+  assert.deepEqual(r.rows(0), [[
+    '2024-01-01', '10:00:00.123456', '2024-01-01 10:00:00.123456', '2024-01-01 10:00:00.123456+05:30',
+    '10:00:00+05:30', '1 day 02:03:04', ['2024-01-01', '2024-12-31'], ['2024-01-01 10:00:00.5', null],
+  ]])
+})
+
+pgTest('a query for a connection the page no longer holds gets 409 CONNECTION_CHANGED', {}, async () => {
+  const shown = { host: creds.host, port: creds.port, dbName: creds.dbName, user: creds.user }
+  assert.equal((await api.query('/query/direct', { expect: shown, queries: ['select 1'] })).results[0]?.status, 'success')
+  // another tab of the same browser connects to another database
+  assert.equal((await api.request('POST', '/connect/direct', { ...creds, dbName: 'other' })).status, 200)
+  const r = await api.request('POST', '/query/direct', { expect: shown, queries: ['select 1'] })
+  assert.equal(r.status, 409)
+  assert.equal(r.data.code, 'CONNECTION_CHANGED')
+  assert.equal((await api.request('POST', '/query/direct', { expect: 'nonsense', queries: ['select 1'] })).status, 409)
+  // the tab showing the new connection still runs
+  assert.equal((await api.query('/query/direct', { expect: { ...shown, dbName: 'other' }, queries: ['select 1'] })).results[0]?.status, 'success')
+  assert.equal((await api.request('POST', '/connect/direct', creds)).status, 200)
+})
+
 pgTest('duplicate column names keep both values with distinct labels', {}, async () => {
   const r = await api.query('/query/direct', { queries: ['select dup'] })
   assert.deepEqual(r.columns[0].columns.map(c => c.label), ['_id', '_id (2)'])

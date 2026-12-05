@@ -108,7 +108,21 @@ function cookieOptions(req) {
 const sessionMisconfigured = (res) =>
   res.status(500).json({ error: 'Server misconfigured: SESSION_SECRET (32+ characters) must be set.' })
 
-/** Route guard: replaces any client-sent credential fields with the session's. */
+/**
+ * The cookies are shared by every tab of the browser, so connecting in one tab
+ * replaces the connection another tab still shows. Requests therefore say which
+ * connection they expect (expectOrg, or expect for Direct); when the cookie now
+ * holds a different one they get 409 CONNECTION_CHANGED instead of running.
+ */
+const connectionChanged = (res) => res.status(409).json({
+  error: 'The connection was changed in another browser tab — connect again in this tab.',
+  code: 'CONNECTION_CHANGED',
+})
+
+/**
+ * Route guard: replaces any client-sent credential fields with the session's.
+ * `expectOrg` (optional): the org this page shows — a different one gets 409.
+ */
 async function requireSession(req, res, next) {
   if (!SESSION_KEY) return sessionMisconfigured(res)
   const session = await readSession(req)
@@ -116,6 +130,8 @@ async function requireSession(req, res, next) {
     return res.status(401).json({ error: 'Session expired or missing — please re-upload your config file.', code: 'SESSION_REQUIRED' })
   }
   const body = req.body && typeof req.body === 'object' ? { ...req.body } : {}
+  if (body.expectOrg !== undefined && body.expectOrg !== session.c.IMS_ORG) return connectionChanged(res)
+  delete body.expectOrg
   for (const f of CRED_FIELDS) delete body[f]
   req.body = { ...body, ...session.c }
   next()
@@ -124,5 +140,5 @@ async function requireSession(req, res, next) {
 module.exports = {
   SESSION_COOKIE, SESSION_TTL_MS, CRED_FIELDS, SESSION_KEY, MAX_COOKIE_VALUE,
   seal, unseal, readCookie, newSession, readSessionCookie, readSession, endSessionCookie,
-  cookieOptions, sessionMisconfigured, requireSession,
+  cookieOptions, sessionMisconfigured, connectionChanged, requireSession,
 }

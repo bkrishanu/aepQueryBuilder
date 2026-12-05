@@ -17,7 +17,7 @@ export default function AepConnectionForm({
         {/* Config File — 3 cols */}
         <div className="col-span-12 md:col-span-6 lg:col-span-3">
           <Label>Config File</Label>
-          <Btn variant="secondary" icon={Upload} onClick={onUpload} loading={uploading} className="w-full">
+          <Btn variant="secondary" icon={Upload} onClick={onUpload} loading={uploading} disabled={connecting} className="w-full">
             {uploading ? 'Verifying…' : session ? 'Re-upload Config' : 'Upload Config JSON'}
           </Btn>
           <p className="h-5 mt-1.5 text-[11px] flex items-center gap-1">
@@ -61,7 +61,7 @@ export default function AepConnectionForm({
         {/* Load Sandboxes — 2 cols */}
         <div className="col-span-12 md:col-span-6 lg:col-span-2">
           <span className="hidden md:block"><Label>&#8203;</Label></span>
-          <Btn variant="secondary" icon={Layers} onClick={handleLoadSandboxes} disabled={!session} loading={loadingSandboxes} className="w-full">
+          <Btn variant="secondary" icon={Layers} onClick={handleLoadSandboxes} disabled={!session || connecting} loading={loadingSandboxes} className="w-full">
             {loadingSandboxes ? 'Loading…' : 'Load Sandboxes'}
           </Btn>
           <div className="hidden lg:block h-5 mt-1.5" />
@@ -87,7 +87,7 @@ export default function AepConnectionForm({
             <select
               value={selectedSandbox}
               onChange={e => onSandboxChange(e.target.value)}
-              disabled={sandboxes.length === 0 || connStatus === 'connected'}
+              disabled={sandboxes.length === 0 || connStatus === 'connected' || connecting}
               className={`${inputCls} appearance-none pr-9 cursor-pointer`}
             >
               <option value="">— Select a Sandbox —</option>

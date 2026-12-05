@@ -1,6 +1,6 @@
 const net = require('net')
 const tls = require('tls')
-const { Client, Query } = require('pg')
+const { Client, Query, types: pgTypes } = require('pg')
 const Cursor = require('pg-cursor')
 const { envInt } = require('./env')
 
@@ -61,9 +61,34 @@ function runRowsSetting() {
 }
 // After a timeout's CancelRequest, how long to wait before dropping the connection.
 const TIMEOUT_GRACE_MS = 10000
+// A statement that finished as its timeout fired: how long to let the server
+// handle the CancelRequest (now aimed at an idle connection) before the next one.
+const STRAY_CANCEL_WAIT_MS = 250
 // QUERY_USE_CURSOR=false streams every statement over the simple query protocol
 // instead (Query Service always is — see isQueryServiceHost).
 const USE_CURSOR = !/^(0|false|no|off)$/i.test(process.env.QUERY_USE_CURSOR || '')
+
+// Date and time values are passed on exactly as the database writes them.
+// pg's default turns them into JavaScript Dates, which drops microseconds,
+// prints them as UTC ISO strings ("…T10:00:00.123Z") and reads dates and
+// timestamps without a time zone in the server's own zone — on a server outside
+// UTC, date '2024-01-01' became 2023-12-31. Arrays of them become arrays of text.
+const TEXT_TYPES = new Set([
+  1082, // date
+  1083, // time
+  1114, // timestamp
+  1184, // timestamptz
+  1266, // timetz
+  1186, // interval
+])
+const TEXT_ARRAY_TYPES = new Set([1182, 1183, 1115, 1185, 1270, 1187]) // arrays of the above
+const RESULT_TYPES = pgTypes && {
+  getTypeParser(oid, format = 'text') {
+    if (format === 'text' && TEXT_TYPES.has(oid)) return String
+    if (format === 'text' && TEXT_ARRAY_TYPES.has(oid)) return pgTypes.getTypeParser(1009, 'text') // text[]
+    return pgTypes.getTypeParser(oid, format)
+  },
+}
 
 class QueryCancelledError extends Error {
   constructor() {
@@ -124,6 +149,7 @@ async function withPgClient({ host, address, port, database, user, password }, f
     password: password || '',
     ssl: { rejectUnauthorized: verifyTls(host), ...(address && !net.isIP(host) && { servername: host }) },
     connectionTimeoutMillis: PG_CONNECT_TIMEOUT_MS,
+    ...(RESULT_TYPES && { types: RESULT_TYPES }),
   })
   // An idle socket error must not surface as an unhandled 'error' event and
   // crash the process; errors during a query reject that query instead.
@@ -420,12 +446,13 @@ async function runStatements(client, statements, signal, emit, limits, useCursor
     // server ignores the cancel (or, without cancelRunning, drop it at once)
     let timedOut = false
     let graceTimer = null
+    let cancelSent = null // delivery of the timeout's CancelRequest
     const statementLimit = limits.statementTimeoutMs > 0 ? limits.statementTimeoutMs : Infinity
     const timeoutMs = Math.min(statementLimit, remaining)
     const byRunLimit = remaining < statementLimit
     const timer = Number.isFinite(timeoutMs) && setTimeout(() => {
       timedOut = true
-      cancelRunning?.()
+      cancelSent = cancelRunning?.() ?? null
       graceTimer = setTimeout(() => client.end().catch(() => {}), cancelRunning ? TIMEOUT_GRACE_MS : 0)
     }, timeoutMs)
     try {
@@ -460,6 +487,14 @@ async function runStatements(client, statements, signal, emit, limits, useCursor
           Object.assign(results[s.seq], { command: s.command, rowCount: s.rowCount, truncated: s.truncated || undefined, runLimit: s.runLimit || undefined, duration })
         }
         if (!sets.length) entry.duration = duration
+      }
+      // The timeout fired just as the statement finished: its CancelRequest is
+      // still on its way and would stop the next statement instead. Once it has
+      // been delivered (and briefly handled), the idle connection ignores it.
+      if (timedOut && cancelSent) {
+        clearTimeout(graceTimer)
+        await cancelSent
+        await new Promise(r => setTimeout(r, STRAY_CANCEL_WAIT_MS))
       }
     } catch (err) {
       if (signal?.aborted) throw new QueryCancelledError()

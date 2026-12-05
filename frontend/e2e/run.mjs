@@ -114,6 +114,17 @@ try {
     return waitPill('Connected')
   }
   const directStatus = () => page.evaluate(async () => (await fetch('/api/connect/direct')).status)
+  // replace the active editor's SQL
+  const typeSql = async (p, sql) => {
+    // after a run the pane shows its results: back to the editor first
+    await p.evaluate(() => [...document.querySelectorAll('button')].find(b => b.textContent.trim().startsWith('Query Editor'))?.click())
+    await p.waitForSelector('.cm-content', { timeout: 5000 })
+    await p.click('.cm-content')
+    await p.keyboard.down('Control'); await p.keyboard.press('KeyA'); await p.keyboard.up('Control')
+    await p.keyboard.type(sql)
+  }
+  const editorText = (p) => p.evaluate(() => [...document.querySelectorAll('.cm-content .cm-line')].map(l => l.textContent).join('\n'))
+  const tabStrip = (p) => p.evaluate(() => [...document.querySelectorAll('[role="tab"]')].map(t => (t.getAttribute('aria-selected') === 'true' ? '*' : '') + t.textContent.trim()).join(' | '))
 
   // ── page load under the production headers ──
   const res = await page.goto(SITE, { waitUntil: 'networkidle0' })
@@ -163,6 +174,27 @@ try {
   check('the query runs (Ctrl+Enter)', q.status() === 200 && /"type":"done"/.test(await q.text()))
   check('the results grid shows the row', await waitText(/1 row · 1 col/))
 
+  // ── another browser tab signs in with another org: this one stops, then shows that session ──
+  const otherOrg = await browser.newPage()
+  await otherOrg.goto(SITE, { waitUntil: 'networkidle0' })
+  const otherSignIn = await otherOrg.evaluate(async () => (await fetch('/api/session', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ API_KEY: 'e2e-client-id', CLIENT_SECRET: 'e2e-client-secret', SCOPES: 'openid', IMS_ORG: 'OTHER@AdobeOrg' }),
+  })).status)
+  await otherOrg.close()
+  await typeSql(page, 'select 1 as x')
+  await page.keyboard.down('Control'); await page.keyboard.press('Enter'); await page.keyboard.up('Control')
+  check('AEP: another org signed in from another browser tab — this tab is disconnected and shows that org',
+    otherSignIn === 200 && await waitText(/another organization was uploaded in another browser tab/) && await waitPill('Not connected', 5000) && await waitText(/session is now for OTHER@AdobeOrg/))
+  // back to this tab's own org for the rest of the test
+  await (await page.$('input[type=file]')).uploadFile(configPath)
+  await waitText(/Config verified/)
+  await clickButton('Load Sandboxes')
+  await page.waitForFunction(() => document.querySelector('select')?.options.length > 1, { timeout: 15000 }).catch(() => {})
+  await page.select('select', 'dev')
+  await clickButton('Connect')
+  check('AEP: signing in again in this tab reconnects', await waitPill('Connected'))
+
   // ── Forget ends the AEP session, copies included ──
   const sessionCookie = (await page.cookies(`${SITE}/api`)).find(c => c.name === 'aep_session')
   await clickButton('Disconnect')
@@ -200,6 +232,26 @@ try {
   const statusAfterRace = await directStatus()
   check('Connect right after Disconnect keeps the new connection', reconnected && statusAfterRace === 200, `reconnected ${reconnected}, cookie check ${statusAfterRace}`)
 
+  // ── date and time values are shown exactly as the database wrote them ──
+  await typeSql(page, 'select dates')
+  await page.keyboard.down('Control'); await page.keyboard.press('Enter'); await page.keyboard.up('Control')
+  check('dates and timestamps show as the database wrote them (microseconds, no time-zone shift)',
+    await waitText(/2024-01-01 10:00:00\.123456\b/) && !/T\d\d:\d\d:\d\d\.\d{3}Z/.test(await text()))
+
+  // ── another browser tab connects elsewhere: this one stops instead of running there ──
+  const other = await browser.newPage()
+  await other.goto(SITE, { waitUntil: 'networkidle0' })
+  const otherConnect = await other.evaluate(async (body) => (await fetch('/api/connect/direct', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  })).status, { host: '127.0.0.1', port: String(pgPort), dbName: 'other', user: 'e2e', password })
+  await other.close()
+  await typeSql(page, 'select 1 as x')
+  await page.keyboard.down('Control'); await page.keyboard.press('Enter'); await page.keyboard.up('Control')
+  check('a connection changed in another browser tab is refused here, and this tab shows it is disconnected',
+    otherConnect === 200 && await waitText(/changed in another browser tab/) && await waitPill('Not connected', 5000))
+  await clickButton('Connect')
+  check('Connect in this tab takes the connection back', await waitPill('Connected'))
+
   const directCookie = (await page.cookies(`${SITE}/api`)).find(c => c.name === 'aep_direct')
   await clickButton('Disconnect')
   const pillOk = await waitPill('Not connected', 5000)
@@ -231,6 +283,32 @@ try {
   const blockedText = await blocked.evaluate(() => document.body.innerText)
   check('with browser storage blocked the app still renders', /AEP Query/.test(blockedText) && blockedErrors.length === 0, blockedErrors.join(' | '))
   await blocked.close()
+
+  // ── query tabs with the app open in two browser tabs ──
+  const tabA = await browser.newPage()
+  await tabA.goto(SITE, { waitUntil: 'networkidle0' })
+  await tabA.evaluate(() => localStorage.removeItem('aepqe.tabs.v1'))
+  await tabA.reload({ waitUntil: 'networkidle0' })
+  await typeSql(tabA, 'select 1 as first_version'); await sleep(1000)
+  const tabB = await browser.newPage() // opened, then left idle
+  await tabB.goto(SITE, { waitUntil: 'networkidle0' })
+  await tabA.bringToFront()
+  await typeSql(tabA, 'select 2 as typed_later'); await sleep(1000)
+  await tabA.close({ runBeforeUnload: true }); await sleep(300)
+  await tabB.close({ runBeforeUnload: true }); await sleep(300) // the idle one closes last
+  const tabC = await browser.newPage()
+  await tabC.setViewport({ width: 1400, height: 900 })
+  await tabC.goto(SITE, { waitUntil: 'networkidle0' })
+  const kept = await editorText(tabC)
+  check('an idle second browser tab does not overwrite SQL saved by the first', /typed_later/.test(kept), JSON.stringify(kept))
+  // closing a background query tab keeps the one you are in
+  for (let i = 0; i < 3; i++) await tabC.evaluate(() => document.querySelector('button[title="Add query tab"]')?.click())
+  await tabC.evaluate(() => document.querySelectorAll('[role="tab"]')[0].click())
+  await tabC.evaluate(() => [...document.querySelectorAll('[role="tab"]')].at(-1).querySelector('[title="Close tab"]')?.click())
+  await sleep(300)
+  const strip = await tabStrip(tabC)
+  check('closing a background query tab keeps the current tab selected', strip.startsWith('*Query 1') && !strip.includes('Query 4'), strip)
+  await tabC.close()
 
   const csp = await page.evaluate(() => JSON.parse(sessionStorage.getItem('__csp') || '[]'))
   check('no Content-Security-Policy violations', csp.length === 0, csp.join(' | '))

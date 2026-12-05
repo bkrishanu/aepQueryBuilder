@@ -1,6 +1,6 @@
 import { useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo, lazy, Suspense } from 'react'
 import { Play, Square, History, ListTree, TextAlignStart } from 'lucide-react'
-import api, { SESSION_EXPIRED, DIRECT_SESSION_EXPIRED, getServerConfig, notifySessionExpired, isSessionError } from './api.js'
+import api, { SESSION_EXPIRED, DIRECT_SESSION_EXPIRED, CONNECTION_CHANGED, getServerConfig, notifySessionExpired, isSessionError } from './api.js'
 import QueryPane from './QueryPane.jsx'
 import { IconBtn } from './Button.jsx'
 import { isRunShortcut, isQueryServiceTarget, RUN_SHORTCUT, RUN_SHORTCUT_ARIA, FORMAT_SHORTCUT, FORMAT_SHORTCUT_ARIA } from './sqlStatements.js'
@@ -26,6 +26,8 @@ const DatasetExplorer = lazy(() => import('./DatasetExplorer.jsx'))
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 const ts = () => new Date().toISOString().replace('T', ' ').slice(0, 23)
+const MAX_LOGS = 1000
+const directIdentity = (d) => ({ host: d.host, port: d.port, dbName: d.dbName, user: d.user })
 
 // This tab's connection — mode, sandbox, whether it was connected — so a reload
 // can restore it (the credentials themselves stay in the HttpOnly cookies).
@@ -67,6 +69,9 @@ export default function App() {
   const [directPwd, setDirectPwd]         = useState('')
   // Pasted connect string; cleared after a successful parse since it holds the password.
   const [connectString, setConnectString] = useState('')
+  // The Direct Connection this tab is connected to, as the server reported it
+  // ({ host, port, dbName, user }); sent with each query as `expect` (see api.js).
+  const [directConn, setDirectConn]       = useState(null)
 
   const [connStatus, setConnStatus]       = useState('idle')
   // Configuration card can only be collapsed while connected; it auto-collapses
@@ -105,8 +110,11 @@ export default function App() {
   const [logs, setLogs]                   = useState([])
   const fileInputRef                      = useRef()
 
+  // the console keeps the newest MAX_LOGS entries, so a long session stays fast
+  const logSeq = useRef(0)
   const addLog = useCallback((level, message) => {
-    setLogs(prev => [...prev, { ts: ts(), level, message }])
+    const entry = { id: ++logSeq.current, ts: ts(), level, message }
+    setLogs(prev => (prev.length >= MAX_LOGS ? [...prev.slice(prev.length - MAX_LOGS + 1), entry] : [...prev, entry]))
   }, [])
 
   // Restore state from sessionStorage on mount. A tab that was connected before
@@ -151,6 +159,7 @@ export default function App() {
           setDirectPort(res.data.port || '')
           setDirectDb(res.data.dbName || '')
           setDirectUser(res.data.user || '')
+          setDirectConn(directIdentity(res.data))
           setConnStatus('connected')
           setConfigCollapsed(true)
           addLog('info', `Still connected to ${res.data.host}/${res.data.dbName} (restored after reload).`)
@@ -202,7 +211,11 @@ export default function App() {
       try {
         const res = await api.post('/session', parsed)
         const keep = renewing && session && res.data.IMS_ORG === session.IMS_ORG
-        if (!keep) resetAepState()
+        if (!keep) {
+          // another org's credentials: the connection and its running queries end here
+          if (connMode === 'aep' && connStatus === 'connected') cancelAllQueries()
+          resetAepState()
+        }
         setSession(res.data)
         setOrg(res.data.IMS_ORG || '')
         setSessionWarning(false)
@@ -251,6 +264,41 @@ export default function App() {
     return () => window.removeEventListener(DIRECT_SESSION_EXPIRED, onExpired)
   }, [connMode, addLog])
 
+  // ── connection replaced in another browser tab (409 CONNECTION_CHANGED) ──
+  // This tab stops showing a connection the shared cookie no longer holds, so
+  // nothing runs on the other tab's connection. In AEP mode the page then shows
+  // the session the cookie does hold.
+  const connStatusRef = useRef(connStatus)
+  useLayoutEffect(() => { connStatusRef.current = connStatus })
+  useEffect(() => {
+    const onChanged = () => {
+      if (connStatusRef.current !== 'connected') return // one notice per change
+      connStatusRef.current = 'idle'
+      Object.values(paneRefs.current).forEach(r => r?.cancel())
+      setConnStatus('idle')
+      if (connMode === 'direct') {
+        addLog('warn', 'The Direct Connection was changed in another browser tab, so this tab is now disconnected. Click Connect to connect this tab again.')
+        return
+      }
+      setSession(null)
+      setOrg('')
+      setTenant('')
+      setSandboxes([])
+      setSelectedSandbox('')
+      setSandboxNotice(null)
+      addLog('warn', 'A config for another organization was uploaded in another browser tab, so this tab is now disconnected.')
+      api.get('/session')
+        .then(res => {
+          setSession(res.data)
+          setOrg(res.data.IMS_ORG || '')
+          addLog('info', `This browser's session is now for ${res.data.IMS_ORG} — load sandboxes to continue with it, or upload your config again.`)
+        })
+        .catch(() => { /* no session */ })
+    }
+    window.addEventListener(CONNECTION_CHANGED, onChanged)
+    return () => window.removeEventListener(CONNECTION_CHANGED, onChanged)
+  }, [connMode, addLog, paneRefs])
+
   // ── load sandboxes ───────────────────────────────────────────────────────
   const handleLoadSandboxes = () => {
     if (!session) { addLog('error', 'Upload a config file first.'); return }
@@ -263,7 +311,7 @@ export default function App() {
     setSandboxNotice(null)
     addLog('info', 'Fetching sandboxes…')
     try {
-      const res = await api.post('/sandboxes', {})
+      const res = await api.post('/sandboxes', { expectOrg: session?.IMS_ORG })
       const list = res.data.sandboxes || []
       const warnings = []
       setSandboxes(list)
@@ -338,6 +386,7 @@ export default function App() {
           host: directHost, port: directPort, dbName: directDb,
           user: directUser, password: directPwd,
         })
+        setDirectConn(directIdentity(res.data))
         setConnStatus('connected')
         setConfigCollapsed(true)
         addLog('info', `Connected. Host: ${res.data.host} · DB: ${res.data.dbName}`)
@@ -361,7 +410,7 @@ export default function App() {
     setConnStatus('connecting')
     addLog('info', `Connecting to sandbox "${sandbox}"…`)
     try {
-      const res = await api.post('/connect', { SANDBOX_NAME: sandbox })
+      const res = await api.post('/connect', { SANDBOX_NAME: sandbox, expectOrg: session?.IMS_ORG })
       setConnStatus('connected')
       setConfigCollapsed(true)
       addLog('info', `Connected. Host: ${res.data.host} · DB: ${res.data.dbName}`)
@@ -438,8 +487,8 @@ export default function App() {
   // Direct credentials travel only once, to /connect/direct, which keeps them in
   // an HttpOnly cookie; the host is sent just so the pane knows it's Query Service.
   const queryTarget = () => (connMode === 'direct'
-    ? { endpoint: '/query/direct', payload: { host: directHost } }
-    : { endpoint: '/query', payload: { SANDBOX_NAME: selectedSandbox } })
+    ? { endpoint: '/query/direct', payload: { host: directHost, expect: directConn ?? undefined } }
+    : { endpoint: '/query', payload: { SANDBOX_NAME: selectedSandbox, expectOrg: session?.IMS_ORG } })
   // block comments nest on plain PostgreSQL, not on Query Service (Format uses it; Run decides per request)
   const nestedComments = !isQueryServiceTarget(queryTarget().endpoint, queryTarget().payload)
 

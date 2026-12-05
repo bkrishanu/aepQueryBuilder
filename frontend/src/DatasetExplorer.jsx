@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useMemo, useCallback, useDeferredValue, useLayoutEffect, useReducer } from 'react'
-import api, { isSessionError, notifySessionExpired } from './api.js'
+import api, { isSessionError, notifySessionExpired, isConnectionChanged, notifyConnectionChanged } from './api.js'
 import {
   ChevronRight, Search, X, RefreshCw, Copy, Check, LoaderCircle, Database, UserCheck,
   Table2, Type, Hash, Calculator, ToggleLeft, Calendar, Clock, Folder, List, Layers, File,
@@ -230,7 +230,8 @@ export default function DatasetExplorer({ credentials, addLog, collapsed = false
     const background = cur?.status === 'ready'
     inflight.current.add(id)
     if (!background) commitSchemas(key, s => ({ ...s, [schemaId]: { status: 'loading' } }))
-    api.post('/schema', { ...entry(key).creds, schemaId })
+    const creds = entry(key).creds
+    api.post('/schema', { ...creds, expectOrg: creds.IMS_ORG, schemaId })
       .then(res => {
         commitSchemas(key, s => ({ ...s, [schemaId]: { status: 'ready', fields: res.data.fields } }))
       })
@@ -279,12 +280,13 @@ export default function DatasetExplorer({ credentials, addLog, collapsed = false
         const res = await fetch('/api/datasets', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...e.creds, knownMergePolicyIds }),
+          body: JSON.stringify({ ...e.creds, expectOrg: e.creds.IMS_ORG, knownMergePolicyIds }),
           signal: ctrl.signal,
         })
         if (!res.ok) {
           const body = await res.json().catch(() => ({}))
           if (isSessionError(res.status, body)) notifySessionExpired()
+          if (isConnectionChanged(res.status, body)) notifyConnectionChanged()
           throw new Error(body.error || `HTTP ${res.status}`)
         }
         const reader = res.body.getReader()

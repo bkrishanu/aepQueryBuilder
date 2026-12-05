@@ -6,6 +6,7 @@
 //   two sets → two result sets in one statement
 //   dup      → two columns both named _id
 //   many     → 5 rows
+//   dates    → date / time / timestamp / timestamptz / interval columns (+ arrays)
 //   error    → syntax error (42601) at position 1
 //   stubborn → ignores CancelRequest and never finishes
 //   slow     → runs until a CancelRequest arrives, then 57014
@@ -46,6 +47,8 @@ const msg = (type, body) => Buffer.concat([Buffer.from(type), i32(4 + body.lengt
 const ready = () => msg('Z', Buffer.from('I'))
 const INT4 = 23
 const TEXT = 25
+// date and time types, and their array types
+const DATE_TYPES = { date: 1082, time: 1083, ts: 1114, tstz: 1184, timetz: 1266, iv: 1186, dates: 1182, tss: 1115 }
 const rowDescription = (cols) => msg('T', Buffer.concat([i16(cols.length), ...cols.map(([name, type]) =>
   Buffer.concat([cstr(name), i32(0), i16(0), i32(type), i16(type === INT4 ? 4 : -1), i32(-1), i16(0)]))]))
 const dataRow = (values) => msg('D', Buffer.concat([i16(values.length), ...values.map(v => {
@@ -64,6 +67,10 @@ function answer(sql) {
   const q = sql.toLowerCase()
   if (q.includes('two sets')) return Buffer.concat([resultSet([['a', INT4]], [[1]]), resultSet([['b', TEXT]], [['x'], ['y']])])
   if (q.includes('dup')) return resultSet([['_id', TEXT], ['_id', TEXT]], [['left', 'right']])
+  if (q.includes('dates')) return resultSet(Object.entries(DATE_TYPES), [[
+    '2024-01-01', '10:00:00.123456', '2024-01-01 10:00:00.123456', '2024-01-01 10:00:00.123456+05:30',
+    '10:00:00+05:30', '1 day 02:03:04', '{2024-01-01,2024-12-31}', '{"2024-01-01 10:00:00.5",NULL}',
+  ]])
   if (q.includes('many')) return resultSet([['n', INT4]], [[1], [2], [3], [4], [5]])
   if (q.includes('error')) return errorResponse('42601', 'syntax error at or near "selec"', 1)
   return resultSet([['x', INT4]], [[1]])

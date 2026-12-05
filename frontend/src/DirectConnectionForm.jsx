@@ -12,11 +12,14 @@ export default function DirectConnectionForm({
   directUser, setDirectUser, directPwd, setDirectPwd,
   handleConnect, handleDisconnect, connecting,
 }) {
+  // fixed while connected, and while Connect is in progress (the page must show
+  // the connection that is being made)
+  const locked = connStatus === 'connected' || connecting
   return (
 
     <>
     {connStatus !== 'connected' && (
-      <>
+      <fieldset disabled={connecting} className="m-0 min-w-0 border-0 p-0">
         <ConnectionProfiles
           profiles={profiles}
           onChange={setProfiles}
@@ -48,7 +51,7 @@ export default function DirectConnectionForm({
           </div>
         </div>
         <div className={`border-t ${C.divider} my-4`} />
-      </>
+      </fieldset>
     )}
     <div className="grid grid-cols-12 gap-x-4 gap-y-3 items-end">
       {/* Host — 4 cols */}
@@ -59,7 +62,7 @@ export default function DirectConnectionForm({
           value={directHost}
           onChange={e => setDirectHost(e.target.value)}
           placeholder="e.g. foo.platform-query.adobe.io"
-          disabled={connStatus === 'connected'}
+          disabled={locked}
           className={inputCls}
         />
       </div>
@@ -72,7 +75,7 @@ export default function DirectConnectionForm({
           value={directPort}
           onChange={e => setDirectPort(e.target.value)}
           placeholder={defaultPort}
-          disabled={connStatus === 'connected'}
+          disabled={locked}
           className={inputCls}
         />
       </div>
@@ -85,7 +88,7 @@ export default function DirectConnectionForm({
           value={directDb}
           onChange={e => setDirectDb(e.target.value)}
           placeholder="dbname"
-          disabled={connStatus === 'connected'}
+          disabled={locked}
           className={inputCls}
         />
       </div>
@@ -98,7 +101,7 @@ export default function DirectConnectionForm({
           value={directUser}
           onChange={e => setDirectUser(e.target.value)}
           placeholder="username"
-          disabled={connStatus === 'connected'}
+          disabled={locked}
           className={inputCls}
         />
       </div>
@@ -111,7 +114,7 @@ export default function DirectConnectionForm({
           value={directPwd}
           onChange={e => setDirectPwd(e.target.value)}
           placeholder="••••••"
-          disabled={connStatus === 'connected'}
+          disabled={locked}
           className={inputCls}
         />
       </div>

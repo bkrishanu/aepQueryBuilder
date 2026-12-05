@@ -5,8 +5,8 @@ Last review: 2026-12-06, after the open-item fixes
 
 No open bugs or security issues; one accepted trade-off is left. Items 1–11 were deployed in
 `6082d4b` and `5e9d003`, items 12–15 in `a8cb02f`, all checked on the live site; items 16–18
-in `144d5cc` / `6ae9e81`; items 19–20 in `87ea638`; items 21–23 in `bf934f5`; item 24 came from the review after
-that and is fixed.
+in `144d5cc` / `6ae9e81`; items 19–20 in `87ea638`; items 21–23 in `bf934f5`; item 24 in `2feb877`; items 25–32 came
+from a full read of the whole codebase after that and are fixed.
 
 | # | Item | Kind | Effort | Status |
 |---|------|------|--------|--------|
@@ -34,6 +34,14 @@ that and is fixed.
 | 22 | The page went blank when the browser blocked site storage; no error boundary | Robustness | S | **Done** |
 | 23 | Three AEP routes didn't check the sandbox name | API consistency | S | **Done** |
 | 24 | **Copy** put query data on the clipboard without formula protection | Security | S | **Done** |
+| 25 | Dates and timestamps shown wrong: microseconds lost, and the wrong day on a server outside UTC | Data accuracy | S | **Done** |
+| 26 | Two open app tabs overwrote each other's saved SQL | Data loss | M | **Done** |
+| 27 | Closing a background query tab switched to another tab | Functionality | S | **Done** |
+| 28 | Connecting in one browser tab silently moved another tab's queries to that connection | Safety | M | **Done** |
+| 29 | Connection fields stayed editable while Connect was in progress | Functionality | S | **Done** |
+| 30 | Re-uploading another org's config while connected left queries running | Functionality | S | **Done** |
+| 31 | The console kept every line, slowing long sessions | Performance | S | **Done** |
+| 32 | A statement-timeout cancel could stop the next statement | Robustness | S | **Done** |
 
 ---
 
@@ -238,6 +246,50 @@ handling), history and tab storage limits, the live security headers, and cross-
 requests (no CORS headers for a foreign origin; `SameSite=Strict` cookies).
 
 Tests: 73 backend, 39 frontend.
+
+---
+
+### 25–32. Full review after `2feb877`
+
+Every backend and frontend source file was read in full (about 7,000 lines), then the
+app was checked for error paths, races, several browser tabs, storage, security and limits.
+
+- **25.** The backend let the PostgreSQL driver turn date and time values into JavaScript
+  dates. Live Query Service showed `timestamp '2024-01-01 10:00:00.123456'` as
+  `2024-01-01T10:00:00.123Z` (microseconds lost) and `date '2024-01-01'` as
+  `2024-01-01T00:00:00.000Z`. A backend running outside UTC shifted them: in India's time
+  zone the date became 2023-12-31. Dates, times, timestamps (with and without time zone),
+  intervals and arrays of them now arrive exactly as the database writes them, in the grid,
+  Copy, CSV and JSON. Checked on live Query Service through a backend in India's time zone.
+- **26.** Each browser tab of the app saved its whole tab list, including when it closed, so
+  an idle tab closed last replaced SQL typed in another. A browser tab now saves only when
+  something changed in it, and keeps the saved SQL of query tabs it hasn't edited.
+- **27.** Closing a background query tab moved the selection to the closed tab's position
+  (closing Query 4 while in Query 1 opened Query 3). The current tab now stays selected.
+- **28.** The connection lives in cookies shared by every browser tab, and the query routes
+  read only the cookie. After Connect in tab B, tab A still showed its own connection but
+  ran its queries on B's: another database, or another org's credentials with A's sandbox
+  name (and A's Dataset Explorer could store that org's datasets under A's org). Requests
+  now name the connection the page shows (`expect` for Direct, `expectOrg` for AEP); when
+  the cookie holds another, the server answers `409 CONNECTION_CHANGED` without running
+  anything, and the tab shows itself disconnected. In AEP mode it then shows the org the
+  session now holds.
+- **29.** The Direct fields, profiles and connect string, and the AEP sandbox list, stayed
+  editable while Connect was in progress, so the page could show a different target from
+  the one connected. They are locked until Connect finishes.
+- **30.** Re-uploading a config for another org while connected reset the connection but let
+  running queries finish and show their results. They are now cancelled.
+- **31.** The console kept every line and re-rendered all of them for each new one. It now
+  keeps the newest 1,000.
+- **32.** When a statement finished just as its timeout fired, the timeout's cancel signal
+  (sent on a separate connection) could reach the server during the next statement and stop
+  it, ending the run. The run now waits until that signal has been delivered, plus 250 ms,
+  before starting the next statement; PostgreSQL ignores it on an idle connection. This
+  timing can't be reproduced reliably, so it has no test.
+
+Tests: 76 backend, 39 frontend; the browser test (38 checks) covers date values, a
+connection changed in another browser tab (Direct and AEP), two browser tabs saving SQL,
+and closing a background query tab.
 
 ---
 

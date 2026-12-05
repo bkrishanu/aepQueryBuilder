@@ -1,6 +1,6 @@
 const express = require('express')
 const { credentialCheckLimit } = require('../lib/middleware')
-const { SESSION_KEY, MAX_COOKIE_VALUE, seal, newSession, readSessionCookie, endSessionCookie, cookieOptions, sessionMisconfigured } = require('../lib/session')
+const { SESSION_KEY, MAX_COOKIE_VALUE, seal, newSession, readSessionCookie, endSessionCookie, cookieOptions, sessionMisconfigured, connectionChanged } = require('../lib/session')
 const { adobeErrorMessage } = require('../lib/aep')
 const { assertDirectTarget } = require('../lib/directPolicy')
 const { MAX_STATEMENTS, withPgClient } = require('../lib/pg')
@@ -18,12 +18,20 @@ const DIRECT_AAD    = Buffer.from('aep_direct_v1')
 const DIRECT_TTL_MS = 8 * 60 * 60 * 1000 // expiring Query Service passwords last about a day
 const DIRECT_FIELDS = { host: 255, port: 5, dbName: 255, user: 255, password: 2500 } // max lengths
 
+// The connection a page shows ({ host, port, dbName, user }, as Connect returned
+// them) against the one in the cookie — see connectionChanged in session.js.
+const IDENTITY_FIELDS = ['host', 'port', 'dbName', 'user']
+const sameConnection = (expect, c) => !!expect && typeof expect === 'object' && IDENTITY_FIELDS.every(f => expect[f] === c[f])
+
+/** Route guard. `expect` (optional) in the body: the connection the page shows — a different one gets 409. */
 async function requireDirectSession(req, res, next) {
   if (!SESSION_KEY) return sessionMisconfigured(res)
   const session = await readSessionCookie(req, DIRECT_COOKIE, DIRECT_AAD)
   if (!session) {
     return res.status(401).json({ error: 'Direct connection expired or missing — click Connect again.', code: 'DIRECT_SESSION_REQUIRED' })
   }
+  const expect = req.body?.expect
+  if (expect !== undefined && !sameConnection(expect, session.c)) return connectionChanged(res)
   req.direct = session.c
   req.directExpiresAt = session.exp
   next()

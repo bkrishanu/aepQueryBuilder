@@ -50,6 +50,11 @@ before(async () => {
 })
 beforeEach(() => { routes = defaultRoutes(); calls.length = 0 })
 
+// sign in only when needed: POST /session is rate limited (20 per 15 minutes)
+async function ensureSession() {
+  if ((await api.request('GET', '/session')).status !== 200) await signIn()
+}
+
 async function signIn(client = api) {
   const r = await client.request('POST', '/session', CONFIG)
   assert.equal(r.status, 200, r.text)
@@ -319,8 +324,26 @@ test('a cookie that is not valid URL-encoding counts as no session and can be re
   assert.equal((await client.request('GET', '/session')).status, 200)
 })
 
+test('an AEP request for an org the session no longer holds gets 409 CONNECTION_CHANGED', async () => {
+  await ensureSession()
+  assert.equal((await api.request('POST', '/sandboxes', { expectOrg: CONFIG.IMS_ORG })).status, 200)
+  calls.length = 0
+  for (const [route, body] of [
+    ['/sandboxes', {}],
+    ['/connect', { SANDBOX_NAME: 'dev' }],
+    ['/query', { SANDBOX_NAME: 'dev', queries: ['select 1'] }],
+    ['/datasets', { SANDBOX_NAME: 'dev' }],
+    ['/schema', { SANDBOX_NAME: 'dev', schemaId: 'https://ns.adobe.com/acme/schemas/1' }],
+  ]) {
+    const r = await api.request('POST', route, { ...body, expectOrg: 'OTHERORG@AdobeOrg' })
+    assert.equal(r.status, 409, route)
+    assert.equal(r.data.code, 'CONNECTION_CHANGED')
+  }
+  assert.equal(calls.length, 0, 'nothing is sent to Adobe')
+})
+
 test('AEP routes refuse a missing or non-text sandbox name before calling Adobe', async () => {
-  await signIn()
+  await ensureSession()
   for (const [route, body] of [
     ['/connect', {}],
     ['/query', { queries: ['select 1'] }],
