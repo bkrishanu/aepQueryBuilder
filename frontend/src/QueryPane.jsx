@@ -13,6 +13,7 @@ import { ResultsTable, FilterBar, ColumnFilterPopover, ColumnPickerPopover } fro
 import { useResultView } from './resultView.js'
 import { cellText, jsonValue, prettyValue, tsvField, toCSV, toJSON, downloadFile, exportFileName } from './cellValues.js'
 import { splitStatements, RUN_SHORTCUT, isQsCancellable, isQueryServiceTarget } from './sqlStatements.js'
+import { formatSql } from './sqlFormat.js'
 
 // ─── shared design tokens (keep in sync with App.jsx C object) ───────────────
 const C = {
@@ -87,8 +88,9 @@ async function streamQuery(endpoint, body, signal, onMessage) {
 // (Run / Cancel buttons, Ctrl+Enter) can drive it; onExecutingChange reports
 // false | 'running' | 'cancelling'. onRun is wired to the editor's Ctrl+Enter.
 // Also exposes explain(endpoint, payload) — runs EXPLAIN for the statements
-// that Run would execute and shows the plan in a dialog — and loadQuery(text),
-// which replaces the editor content (query history).
+// that Run would execute and shows the plan in a dialog — loadQuery(text),
+// which replaces the editor content (query history), and format(), which lays
+// out the selection or the whole query (Format SQL button, Ctrl+Shift+F).
 //
 // The SQL starts as `initialQuery` (a restored tab); every edit is reported
 // through onQueryChange so the parent can persist it. onRunComplete receives
@@ -349,7 +351,33 @@ const QueryPane = forwardRef(function QueryPane({
     onQueryChange?.(text)
   }
 
+  // Format SQL button / Ctrl+Shift+F: the selection, else the whole editor.
+  // Only layout and keyword case change (see sqlFormat.js); Ctrl+Z undoes it.
+  const format = () => {
+    let outcome
+    try {
+      outcome = editorRef.current?.format()
+      if (outcome == null) {
+        // Results sub-tab is showing, so the editor isn't mounted: format the text itself
+        if (!query.trim()) outcome = 'empty'
+        else {
+          const formatted = formatSql(query) + '\n'
+          outcome = formatted === query ? 'unchanged' : 'document'
+          if (outcome === 'document') handleQueryChange(formatted)
+        }
+        setActiveTab('editor')
+      }
+    } catch (err) {
+      addLog('warn', `Could not format: ${err.message}.`)
+      return
+    }
+    if (outcome === 'empty') addLog('warn', 'Nothing to format — the editor is empty.')
+    else if (outcome === 'unchanged') addLog('info', 'Query is already formatted.')
+    else addLog('info', outcome === 'selection' ? 'Selection formatted.' : 'Query formatted.')
+  }
+
   useImperativeHandle(ref, () => ({
+    format,
     execute: async (endpoint, payload) => {
       if (runningRef.current) return // a run is in flight — ignore repeated Run / Ctrl+Enter
       const plan = editorRef.current?.getStatementsToRun() ?? { statements: splitStatements(query) }
@@ -528,6 +556,7 @@ const QueryPane = forwardRef(function QueryPane({
                 value={query}
                 onChange={handleQueryChange}
                 onRun={onRun}
+                onFormat={format}
                 error={editorError}
                 dark={dark}
                 placeholder="SELECT * FROM your_dataset LIMIT 10;"

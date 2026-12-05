@@ -112,6 +112,10 @@ const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(naviga
 export const RUN_SHORTCUT      = IS_MAC ? '⌘ Enter' : 'Ctrl+Enter'
 export const RUN_SHORTCUT_ARIA = IS_MAC ? 'Meta+Enter Control+Enter' : 'Control+Enter'
 
+// Format SQL: Ctrl+Shift+F (Cmd+Shift+F on macOS), handled by the editor's keymap.
+export const FORMAT_SHORTCUT      = IS_MAC ? '⌘ ⇧ F' : 'Ctrl+Shift+F'
+export const FORMAT_SHORTCUT_ARIA = IS_MAC ? 'Meta+Shift+F' : 'Control+Shift+F'
+
 /** True for the Run shortcut: Ctrl+Enter, or Cmd+Enter on macOS. */
 export const isRunShortcut = (e) => e.key === 'Enter' && (e.ctrlKey || (IS_MAC && e.metaKey)) && !e.altKey && !e.shiftKey
 

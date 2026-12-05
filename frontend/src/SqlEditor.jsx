@@ -6,6 +6,7 @@ import { Prec, StateField, StateEffect } from '@codemirror/state'
 import { syntaxHighlighting } from '@codemirror/language'
 import { oneDarkHighlightStyle } from '@codemirror/theme-one-dark'
 import { resolveStatements, splitStatements } from './sqlStatements.js'
+import { formatSql } from './sqlFormat.js'
 
 // ─── DBeaver-inspired light theme (white background) ─────────────────────────
 // Colour mapping mirrors DBeaver's SQL syntax on a white editor background:
@@ -176,13 +177,42 @@ const sqlHighlightStyle = [
 ]
 
 // Ctrl+Enter / Cmd+Enter → run. Highest precedence: the default keymap binds
-// Mod-Enter to "insert blank line".
-const runKeymap = (onRun) => {
-  const run = () => { onRun(); return true }
+// Mod-Enter to "insert blank line". Ctrl+Shift+F / Cmd+Shift+F → format.
+// Takes a ref to { onRun, onFormat }, read only when a key is pressed, so the
+// keymap never goes stale.
+const runKeymap = (handlersRef) => {
+  const run = () => { handlersRef.current.onRun?.(); return true }
   return Prec.highest(keymap.of([
     { key: 'Mod-Enter', run },
     { key: 'Ctrl-Enter', run },
+    { key: 'Mod-Shift-f', run: () => { handlersRef.current.onFormat?.(); return true } },
   ]))
+}
+
+/**
+ * Formats the selection, or the whole document when nothing is selected, as one
+ * undoable edit. The formatted selection stays selected, so Run still runs it.
+ * Returns 'selection' | 'document' | 'unchanged' | 'empty'; throws (see formatSql).
+ */
+function formatInView(view) {
+  const { from, to } = view.state.selection.main
+  const whole = from === to
+  const start = whole ? 0 : from
+  const end   = whole ? view.state.doc.length : to
+  const text  = view.state.doc.sliceString(start, end)
+  if (!text.trim()) return 'empty'
+  // keep the whitespace around a selection, so it still sits between its neighbours
+  const [, lead, body, trail] = /^(\s*)([\s\S]*?)(\s*)$/.exec(text)
+  const formatted = lead + formatSql(body) + (whole ? '\n' : trail)
+  if (formatted === text) return 'unchanged'
+  view.dispatch({
+    changes: { from: start, to: end, insert: formatted },
+    selection: whole ? { anchor: Math.min(from, start + formatted.length) } : { anchor: start, head: start + formatted.length },
+    scrollIntoView: true,
+    userEvent: 'input.format',
+  })
+  view.focus()
+  return whole ? 'document' : 'selection'
 }
 
 // ─── server error highlighting ───────────────────────────────────────────────
@@ -257,14 +287,16 @@ function applyError(view, error) {
 /**
  * Exposes `getStatementsToRun()` via ref (see resolveStatements) so the parent
  * can resolve what to execute. Ctrl+Enter (and Cmd+Enter on macOS) calls
- * `onRun`, the same action as the Run button. `error` (see applyError) marks
+ * `onRun`, the same action as the Run button. `format()` (see formatInView) lays
+ * out the SQL; Ctrl+Shift+F (Cmd+Shift+F) calls `onFormat`, the same action as
+ * the Format SQL button. `error` (see applyError) marks
  * where the server reported a SQL error and moves the cursor there once.
  * `dark` switches to the dark editor theme.
  */
-const SqlEditor = forwardRef(function SqlEditor({ value, onChange, placeholder, onRun, error, dark = false }, ref) {
+const SqlEditor = forwardRef(function SqlEditor({ value, onChange, placeholder, onRun, onFormat, error, dark = false }, ref) {
   const cmRef = useRef(null)
-  const onRunRef = useRef(onRun)
-  useLayoutEffect(() => { onRunRef.current = onRun })
+  const handlersRef = useRef({ onRun, onFormat })
+  useLayoutEffect(() => { handlersRef.current = { onRun, onFormat } })
 
   useImperativeHandle(ref, () => ({
     getStatementsToRun() {
@@ -272,6 +304,11 @@ const SqlEditor = forwardRef(function SqlEditor({ value, onChange, placeholder, 
       if (!view) return { mode: 'single', statements: splitStatements(value) }
       const { from, to } = view.state.selection.main
       return resolveStatements(view.state.doc.toString(), from, to)
+    },
+    /** See formatInView; null when the editor isn't mounted. */
+    format() {
+      const view = cmRef.current?.view
+      return view ? formatInView(view) : null
     },
   }))
 
@@ -290,7 +327,7 @@ const SqlEditor = forwardRef(function SqlEditor({ value, onChange, placeholder, 
     dark ? darkTheme : lightTheme,
     errorField,
     EditorView.lineWrapping,
-    runKeymap(() => onRunRef.current?.()),
+    runKeymap(handlersRef),
   ], [dark])
 
   return (

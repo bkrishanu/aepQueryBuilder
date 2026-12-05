@@ -1,7 +1,7 @@
 # AEP Query Editor
 
 A browser-based SQL workbench for **Adobe Experience Platform (AEP) Query Service**.
-Connect with AEP API credentials or raw database parameters, browse every dataset and schema field in a searchable explorer, and run one or many SQL statements across up to five editor tabs.
+Connect with AEP API credentials or raw database parameters, browse every dataset and schema field in a searchable explorer, and run one or many SQL statements across up to ten editor tabs.
 
 **Live:** https://aep-query-builder-1oz5.vercel.app
 
@@ -34,9 +34,9 @@ Connect with AEP API credentials or raw database parameters, browse every datase
 | **Credential security** | Uploaded config is verified with Adobe IMS and kept only in an encrypted, HttpOnly session cookie — never in browser storage |
 | **Dataset Explorer** | Searchable tree of every customer dataset and Profile Snapshot, grouped into *Profile Enabled*, *Non Profile Enabled*, *Profile Snapshots* (by merge policy), *System* and *Segment Snapshot*; collapses to a slim rail to give the editor more room |
 | **Schema browsing** | Expand a dataset to see its full field hierarchy with datatype icons; copy any fully qualified field path (arrays copied as `field[0]`) |
-| **Query editor** | CodeMirror 6 SQL editor with syntax highlighting and autocompletion; runs the statement under the cursor or every selected statement; **Ctrl+Enter** to run; underlines the token a SQL error points at; fills the window height |
-| **Query control** | Compact icon Run / Cancel / Explain / History buttons with tooltips; Cancel stops the statement on the server where the database allows it (see [Cancelling](#query-results)); **Explain** shows the plan in a copyable monospace dialog |
-| **Multiple tabs** | Up to 5 independent query tabs, each with its own editor and results; tabs can be renamed and are restored (names, SQL, order, active tab) after a reload |
+| **Query editor** | CodeMirror 6 SQL editor with syntax highlighting and autocompletion; runs the statement under the cursor or every selected statement; **Ctrl+Enter** to run; **Ctrl+Shift+F** to format; underlines the token a SQL error points at; fills the window height |
+| **Query control** | Compact icon Run / Cancel / Explain / History / Format buttons with tooltips; Cancel stops the statement on the server where the database allows it (see [Cancelling](#query-results)); **Explain** shows the plan in a copyable monospace dialog |
+| **Multiple tabs** | Up to 10 independent query tabs, each with its own editor and results; tabs can be renamed and are restored (names, SQL, order, active tab) after a reload |
 | **Query history** | The last 50 executed queries per sandbox or Direct host, with time, duration and row count — load one back into the editor in a click. SQL text only: never results or credentials |
 | **Results grid** | One result block per statement with Success / Failed status and PostgreSQL errors; pages of 100 rows (up to 10,000 per result set, streamed in batches); click-to-sort, per-column text / value filters, resizable and hideable columns, pinned first column; duplicate column names kept apart (`_id`, `_id (2)`); JSON / nested XDM values open in a collapsible tree viewer; sticky headers, 20-row × 5-column viewport; copy (TSV) and **CSV / JSON download** of the rows as displayed |
 | **Connection profiles** | Save Direct Connection host / port / database / user as named profiles (never the password) |
@@ -288,13 +288,14 @@ On large screens the editor fills the window height (at least 420px) and widens 
 
 | Action | How |
 |--------|-----|
-| Add a tab | `+` next to the tabs (hidden once 5 are open) |
+| Add a tab | `+` next to the tabs (hidden once 10 are open; the tab strip scrolls when they don't fit) |
 | Switch | Click a tab — editor text and results are preserved |
 | Close | `×` on the tab (the last tab can't be closed) |
 | Rename | Double-click the tab (or focus it and press **F2**), type, **Enter**. **Esc** cancels; an empty name restores *Query N* |
 | Run | **▶ Run** (or **Ctrl+Enter**; **⌘ Enter** also works on macOS) runs the active tab |
 | Cancel | **■ Cancel** appears while a query runs. On plain PostgreSQL it stops any statement. On Query Service it stops `INSERT INTO` and `CREATE TABLE … AS`; a `SELECT` can't be stopped there, so Cancel stops waiting and the query finishes on the server |
 | Explain | The **Explain** icon runs `EXPLAIN <query>` for the same statements Run would execute and shows the plan in a dialog — monospace, indentation preserved, scrollable, with copy. Errors are shown in the dialog; the editor content is never changed |
+| Format | The **Format** icon (or **Ctrl+Shift+F**; **⌘ ⇧ F** on macOS) lays out the selection, or the whole tab when nothing is selected: one clause per line, indented, keywords in upper case. Only whitespace and keyword case change; strings, quoted names, comments and `$$ … $$` blocks are left exactly as written, and if formatting would change anything else (or the SQL can't be parsed) the editor is left alone and the console says why. **Ctrl+Z** undoes it |
 | History | The **History** icon opens the recent queries for the current sandbox / host (see [Query history](#query-history)) |
 
 Tabs persist in `localStorage`: after a reload every tab comes back with its name, SQL, order and the active tab selected. Restored queries are **not** run — only the editor state is restored.
@@ -493,7 +494,8 @@ aepQueryBuilder/
 │   │   ├── cellValues.js        Cell formatting, sorting, filtering, CSV / JSON / TSV export
 │   │   ├── JsonTree.jsx         Collapsible JSON / XDM tree for the cell viewer
 │   │   ├── Overlay.jsx          Modal and anchored popover primitives
-│   │   ├── SqlEditor.jsx        CodeMirror 6 SQL editor, light / dark themes and Ctrl+Enter keymap
+│   │   ├── SqlEditor.jsx        CodeMirror 6 SQL editor, light / dark themes, Ctrl+Enter / Ctrl+Shift+F keymap
+│   │   ├── sqlFormat.js         SQL formatter (sql-formatter) with a check that only layout and keyword case change
 │   │   ├── sqlStatements.js     Statement splitting and cursor / selection resolution
 │   │   ├── HistoryPanel.jsx     Query history dropdown
 │   │   ├── queryHistory.js      Query history storage (per sandbox / host)
@@ -558,5 +560,5 @@ aepQueryBuilder/
 | *Cancel not confirmed* | The database didn't confirm within 30 seconds, so the query may still be running — check **Queries > Logs** in AEP. The console lists what the Query Service API returned |
 | Cancel doesn't work in Direct mode against Query Service | Query Service ignores the Postgres cancel signal, and Direct mode has no API credentials to cancel through the API — use AEP API mode |
 | Dataset Explorer is just a thin strip | It's collapsed — click the strip (or the header arrow on small screens) to expand it |
-| `+` tab button missing | Maximum of 5 tabs — close one first |
+| `+` tab button missing | Maximum of 10 tabs — close one first |
 | Vercel: *GitHub user not found* | The commit's author email isn't on your GitHub account — fix `git config user.email` and push a new commit |

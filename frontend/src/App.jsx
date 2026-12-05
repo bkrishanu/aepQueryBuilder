@@ -1,13 +1,13 @@
 import { useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo } from 'react'
 import {
   SlidersHorizontal, Upload, ShieldCheck, Layers, Plug, Unplug, ChevronDown,
-  SquareTerminal, Plus, X, Play, Square, Eraser, History, ListTree,
+  SquareTerminal, Plus, X, Play, Square, Eraser, History, ListTree, TextAlignStart,
 } from 'lucide-react'
 import api, { SESSION_EXPIRED, getServerConfig, notifySessionExpired, isSessionError } from './api.js'
 import QueryPane, { ErrorPanel } from './QueryPane.jsx'
 import DatasetExplorer from './DatasetExplorer.jsx'
 import Btn, { IconBtn } from './Button.jsx'
-import { isRunShortcut, RUN_SHORTCUT, RUN_SHORTCUT_ARIA } from './sqlStatements.js'
+import { isRunShortcut, RUN_SHORTCUT, RUN_SHORTCUT_ARIA, FORMAT_SHORTCUT, FORMAT_SHORTCUT_ARIA } from './sqlStatements.js'
 import { useTheme } from './theme.js'
 import ThemeToggle from './ThemeToggle.jsx'
 import { SessionTimer, SessionWarning } from './Session.jsx'
@@ -23,7 +23,7 @@ const ts = () => new Date().toISOString().replace('T', ' ').slice(0, 23)
 // ─── query tabs ──────────────────────────────────────────────────────────────
 // Tabs (name, SQL, order) and the active tab are saved to localStorage and
 // restored on reload. Only editor state comes back — nothing is re-run.
-const MAX_PANES = 5
+const MAX_PANES = 10
 const MAX_TAB_NAME = 40
 
 /** Saved tabs → { panes: [{ id, label, custom }], sql: { [id]: text }, active }, or null. */
@@ -616,7 +616,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  // Keep the active tab visible when the strip scrolls (narrow screens, 5 tabs).
+  // Keep the active tab visible when the strip scrolls (narrow screens, many tabs).
   // Adjusts only the strip's scrollLeft, never the page scroll.
   useEffect(() => {
     const bar = tabBarRef.current
@@ -1074,7 +1074,7 @@ export default function App() {
         {/* ── PANE AREA (workspace card) — fills the viewport height on large screens ── */}
         <section className={`${C.cardBg} rounded-2xl border ${C.cardBorder} shadow-sm flex flex-col flex-1 min-w-0 lg:min-h-[calc(100vh-7rem)]`}>
 
-          {/* Toolbar: Query 1 … Query 5 / [+] / [Run] [Cancel] */}
+          {/* Toolbar: Query 1 … Query 10 / [+] / [Format] [History] [Explain] [Cancel] [Run] */}
           <div className={`flex items-center gap-2 px-3 sm:px-4 py-2.5 border-b ${C.divider} bg-slate-50/70 rounded-t-2xl`}>
             <div ref={tabBarRef} role="tablist" aria-label="Query tabs" className="flex items-center gap-1 min-w-0 overflow-x-auto">
               {panes.map((pane, idx) => (
@@ -1140,8 +1140,16 @@ export default function App() {
               )}
             </div>
 
-            {/* History / Explain / Run / Cancel — right-aligned, compact icon controls */}
+            {/* Format / History / Explain / Run / Cancel — right-aligned, compact icon controls */}
             <div className="ml-auto flex items-center gap-1.5 shrink-0">
+              <IconBtn
+                icon={TextAlignStart}
+                label="Format SQL — the selection, or the whole query"
+                shortcut={FORMAT_SHORTCUT}
+                keyShortcuts={FORMAT_SHORTCUT_ARIA}
+                onClick={() => paneRefs.current[activePaneId]?.format()}
+                align="end"
+              />
               <IconBtn
                 icon={History}
                 label="Query history"
