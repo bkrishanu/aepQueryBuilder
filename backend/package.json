@@ -5,7 +5,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "nodemon server.js",
+    "dev": "node --watch server.js",
     "test": "node --test --test-force-exit test/*.test.js",
     "lint": "oxlint server.js lib routes test"
   },
@@ -22,8 +22,6 @@
     "pg-cursor": "^2.22.1"
   },
   "devDependencies": {
-    "@vercel/node": "^16.0.1",
-    "nodemon": "^3.1.14",
     "oxlint": "^1.96.0"
   }
 }

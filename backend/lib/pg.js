@@ -27,10 +27,12 @@ const verifyTls = (host) => PG_TLS_VERIFY_ALL || isQueryServiceHost(host)
 
 // Result limits. Rows are read through a cursor CURSOR_BATCH_SIZE at a time and
 // streamed straight to the browser, so the server never holds more than one
-// batch; at most MAX_ROWS rows are returned per result set. PAGE_SIZE is how
-// many rows the results grid shows per page.
+// batch; at most MAX_ROWS rows are returned per result set, and MAX_RUN_ROWS
+// in all the result sets of one run (0 turns that cap off) — the browser keeps
+// every row it is sent. PAGE_SIZE is how many rows the results grid shows per page.
 const QUERY_LIMITS = {
   maxRows:   envInt('QUERY_MAX_ROWS', 10000),
+  maxRunRows: runRowsSetting(),
   pageSize:  envInt('QUERY_PAGE_SIZE', 100),
   batchSize: envInt('QUERY_CURSOR_BATCH_SIZE', 500),
   statementTimeoutMs: secondsSetting('QUERY_STATEMENT_TIMEOUT', 240),
@@ -51,6 +53,11 @@ function secondsSetting(name, fallback) {
   const raw = (process.env[name] || '').trim()
   if (raw === '0') return 0
   return envInt(name, fallback) * 1000
+}
+
+/** QUERY_MAX_RUN_ROWS (default 50,000; 0 turns it off). */
+function runRowsSetting() {
+  return (process.env.QUERY_MAX_RUN_ROWS || '').trim() === '0' ? 0 : envInt('QUERY_MAX_RUN_ROWS', 50000)
 }
 // After a timeout's CancelRequest, how long to wait before dropping the connection.
 const TIMEOUT_GRACE_MS = 10000
@@ -226,10 +233,13 @@ const isCursorUnsupported = (err) => err?.code === '0A000' || err?.code === '08P
  * Run one statement through a cursor, streaming its rows in batches.
  * onColumns(columns) fires once the result shape is known; onRows(rows) gets
  * each batch (awaited, so a slow browser throttles the database read).
- * Resolves { command, rowCount, truncated } or rejects with the pg
+ * `budget` ({ left }) is the rows the run may still return; it is shared by
+ * every result set of the run and takes what this one returned.
+ * Resolves { command, rowCount, truncated, runLimit } or rejects with the pg
  * error; `opened` on the error tells whether its result set was already announced.
  */
-async function runWithCursor(client, statement, { maxRows, batchSize }, onColumns, onRows) {
+async function runWithCursor(client, statement, { maxRows: setMax, batchSize }, budget, onColumns, onRows) {
+  const maxRows = Math.min(setMax, budget.left)
   const cursor = client.query(new BoundedCursor(statement, maxRows + 1))
   let returned = 0
   let truncated = false
@@ -256,6 +266,8 @@ async function runWithCursor(client, statement, { maxRows, batchSize }, onColumn
   } catch (err) {
     err.opened = opened
     throw err
+  } finally {
+    budget.left -= returned
   }
   const r = cursor._result
   return {
@@ -264,6 +276,8 @@ async function runWithCursor(client, statement, { maxRows, batchSize }, onColumn
     // result set's size is what was read; other commands report their own count
     rowCount: opened ? returned : typeof r.rowCount === 'number' ? r.rowCount : null,
     truncated,
+    // cut short by the run's total, not by this result set's own limit
+    runLimit: truncated && maxRows < setMax,
   }
 }
 
@@ -291,11 +305,12 @@ class StreamingQuery extends Query {
  * strings holding several statements. Only the current batch is held; rows
  * past maxRows are read and dropped (Query Service can't stop a SELECT), and
  * the socket is paused while the browser catches up.
+ * `budget` ({ left }) is the rows the run may still return (see runWithCursor).
  * onSet(columns) → { seq, wait } announces a result set; onRows(seq, rows) → wait?
- * Resolves [{ seq, command, rowCount, truncated }] or rejects with the pg error
- * (`opened` tells whether a result set was already announced).
+ * Resolves [{ seq, command, rowCount, truncated, runLimit }] or rejects with the pg
+ * error (`opened` tells whether a result set was already announced).
  */
-function runStreamed(client, statement, { maxRows, batchSize }, onSet, onRows) {
+function runStreamed(client, statement, { maxRows, batchSize }, budget, onSet, onRows) {
   return new Promise((resolve, reject) => {
     const stream = client.connection.stream
     let paused = 0
@@ -318,13 +333,15 @@ function runStreamed(client, statement, { maxRows, batchSize }, onSet, onRows) {
       flush(current)
       const { seq, wait } = onSet(describeColumns(result.fields))
       gate(wait)
-      current = { result, seq, returned: 0, truncated: false, batch: [] }
+      current = { result, seq, returned: 0, truncated: false, runLimit: false, batch: [] }
       sets.set(result, current)
     })
     q.on('row', (row, result) => {
       const s = sets.get(result)
       if (s.returned >= maxRows) { s.truncated = true; return }
+      if (budget.left <= 0) { s.truncated = s.runLimit = true; return }
       s.returned++
+      budget.left--
       s.batch.push(toJsonRow(row))
       if (s.batch.length >= batchSize) flush(s)
     })
@@ -334,11 +351,12 @@ function runStreamed(client, statement, { maxRows, batchSize }, onSet, onRows) {
     })
     q.on('end', () => {
       flush(current)
-      resolve([...sets.values()].map(({ result, seq, returned, truncated }) => ({
+      resolve([...sets.values()].map(({ result, seq, returned, truncated, runLimit }) => ({
         seq,
         command: result.command || null,
         rowCount: result.fields.length ? returned : typeof result.rowCount === 'number' ? result.rowCount : null,
         truncated,
+        runLimit,
       })))
     })
     client.query(q)
@@ -359,7 +377,9 @@ const isQueryServiceHost = (host) => /\.adobe\.io$/i.test(String(host || '').tri
  * A statement cancelled through /api/query/cancel ends the run: it is reported
  * as 'cancelled' and the remaining statements as skipped.
  * Rows are read through a cursor when `useCursor`, else streamed over the
- * simple protocol (runStreamed).
+ * simple protocol (runStreamed). Each result set returns at most limits.maxRows
+ * rows, and the run at most limits.maxRunRows in all (0: no run total); a result
+ * set cut short by the run total is marked truncated and runLimit.
  * A statement running longer than limits.statementTimeoutMs is reported as an
  * error with timedOut: true and the run continues. Once `deadline` (a time in ms,
  * from limits.runTimeoutMs) passes, the running statement is stopped the same
@@ -368,7 +388,7 @@ const isQueryServiceHost = (host) => /\.adobe\.io$/i.test(String(host || '').tri
  * still running TIMEOUT_GRACE_MS later — at once when there is no cancelRunning.
  * Returns the result summaries, without rows:
  *   [{ statement, index, status: 'success'|'error'|'cancelled'|'skipped', columns, rowCount,
- *      command, duration, truncated?, error?, code?, position?, httpStatus? }]
+ *      command, duration, truncated?, runLimit?, error?, code?, position?, httpStatus? }]
  * Entry `seq` of the array is the result set the 'columns' / 'rows' messages
  * with that seq belong to.
  */
@@ -376,6 +396,7 @@ async function runStatements(client, statements, signal, emit, limits, useCursor
   let lost = false
   client.on('end', () => { lost = true })
   const results = []
+  const budget = { left: limits.maxRunRows > 0 ? limits.maxRunRows : Infinity }
   for (const [i, statement] of statements.entries()) {
     if (signal?.aborted) throw new QueryCancelledError()
     if (lost) {
@@ -412,7 +433,7 @@ async function runStatements(client, statements, signal, emit, limits, useCursor
       if (useCursor) {
         try {
           let seq = -1
-          const r = await runWithCursor(client, statement, limits,
+          const r = await runWithCursor(client, statement, limits, budget,
             async (columns) => { const o = open(columns); seq = o.seq; await o.wait },
             (rows) => emit({ type: 'rows', seq, rows }))
           if (!entry) await open([]).wait // no result set (INSERT, SET, …)
@@ -420,6 +441,7 @@ async function runStatements(client, statements, signal, emit, limits, useCursor
             command: r.command,
             rowCount: r.rowCount,
             truncated: r.truncated || undefined,
+            runLimit: r.runLimit || undefined,
             duration: Date.now() - t0,
           })
           done = true
@@ -431,11 +453,11 @@ async function runStatements(client, statements, signal, emit, limits, useCursor
         }
       }
       if (!done) {
-        const sets = await runStreamed(client, statement, limits, open, (seq, rows) => emit({ type: 'rows', seq, rows }))
+        const sets = await runStreamed(client, statement, limits, budget, open, (seq, rows) => emit({ type: 'rows', seq, rows }))
         const duration = Date.now() - t0
         if (!sets.length) await open([]).wait // e.g. a statement that is only a comment
         for (const s of sets) {
-          Object.assign(results[s.seq], { command: s.command, rowCount: s.rowCount, truncated: s.truncated || undefined, duration })
+          Object.assign(results[s.seq], { command: s.command, rowCount: s.rowCount, truncated: s.truncated || undefined, runLimit: s.runLimit || undefined, duration })
         }
         if (!sets.length) entry.duration = duration
       }

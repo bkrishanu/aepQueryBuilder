@@ -1,6 +1,6 @@
 const express = require('express')
 const { credentialCheckLimit } = require('../lib/middleware')
-const { SESSION_KEY, MAX_COOKIE_VALUE, seal, unseal, readCookie, cookieOptions, sessionMisconfigured } = require('../lib/session')
+const { SESSION_KEY, MAX_COOKIE_VALUE, seal, newSession, readSessionCookie, endSessionCookie, cookieOptions, sessionMisconfigured } = require('../lib/session')
 const { adobeErrorMessage } = require('../lib/aep')
 const { assertDirectTarget } = require('../lib/directPolicy')
 const { MAX_STATEMENTS, withPgClient } = require('../lib/pg')
@@ -18,10 +18,9 @@ const DIRECT_AAD    = Buffer.from('aep_direct_v1')
 const DIRECT_TTL_MS = 8 * 60 * 60 * 1000 // expiring Query Service passwords last about a day
 const DIRECT_FIELDS = { host: 255, port: 5, dbName: 255, user: 255, password: 2500 } // max lengths
 
-function requireDirectSession(req, res, next) {
+async function requireDirectSession(req, res, next) {
   if (!SESSION_KEY) return sessionMisconfigured(res)
-  const token = readCookie(req, DIRECT_COOKIE)
-  const session = token ? unseal(token, DIRECT_AAD) : null
+  const session = await readSessionCookie(req, DIRECT_COOKIE, DIRECT_AAD)
   if (!session) {
     return res.status(401).json({ error: 'Direct connection expired or missing — click Connect again.', code: 'DIRECT_SESSION_REQUIRED' })
   }
@@ -55,13 +54,14 @@ router.post('/api/connect/direct', credentialCheckLimit('direct'), async (req, r
   } catch (err) {
     return res.status(err.status || 500).json({ error: adobeErrorMessage(err) })
   }
-  const exp = Date.now() + DIRECT_TTL_MS
-  const token = seal({ c, exp }, DIRECT_AAD)
+  const session = newSession(c, DIRECT_TTL_MS)
+  const token = seal(session, DIRECT_AAD)
   if (token.length > MAX_COOKIE_VALUE) {
     return res.status(400).json({ error: 'These credentials are too long to keep in a browser cookie.' })
   }
+  await endSessionCookie(req, DIRECT_COOKIE, DIRECT_AAD) // the connection this one replaces
   res.cookie(DIRECT_COOKIE, token, { ...cookieOptions(req), maxAge: DIRECT_TTL_MS })
-  res.json({ host: c.host, port: c.port, dbName: c.dbName, user: c.user, expiresAt: exp })
+  res.json({ host: c.host, port: c.port, dbName: c.dbName, user: c.user, expiresAt: session.exp })
 })
 
 /**
@@ -74,8 +74,12 @@ router.get('/api/connect/direct', requireDirectSession, (req, res) => {
   res.json({ host, port, dbName, user, expiresAt: req.directExpiresAt })
 })
 
-/** DELETE /api/connect/direct → forgets the Direct Connection credentials. */
-router.delete('/api/connect/direct', (req, res) => {
+/**
+ * DELETE /api/connect/direct → forgets the Direct Connection credentials: the
+ * cookie is cleared and its id listed as ended, so a copy stops working too.
+ */
+router.delete('/api/connect/direct', async (req, res) => {
+  await endSessionCookie(req, DIRECT_COOKIE, DIRECT_AAD)
   res.clearCookie(DIRECT_COOKIE, cookieOptions(req))
   res.status(204).end()
 })

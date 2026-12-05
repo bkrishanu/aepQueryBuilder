@@ -1,6 +1,6 @@
-// Shared rate-limit counters: the limiter uses a Redis REST store (a fake
-// Upstash server here) so attempts counted by one server instance count on
-// every other. The pg driver is faked, so no database is contacted.
+// The shared Redis database (a fake Upstash server here): rate-limit counters,
+// so attempts counted by one server instance count on every other, and the
+// list of ended sessions. The pg driver is faked, so no database is contacted.
 const { test, before, after } = require('node:test')
 const assert = require('node:assert/strict')
 const http = require('node:http')
@@ -29,6 +29,12 @@ const run = ([cmd, k, ...args]) => {
     }
     case 'PTTL': { const e = live(k); return !e ? -2 : e.expiresAt ? e.expiresAt - Date.now() : -1 }
     case 'DEL': return data.delete(k) ? 1 : 0
+    case 'SET': {
+      assert.equal(args[1], 'PX')
+      data.set(k, { value: args[0], expiresAt: Date.now() + Number(args[2]) })
+      return 'OK'
+    }
+    case 'EXISTS': return live(k) ? 1 : 0
     default: throw new Error(`unknown command ${cmd}`)
   }
 }
@@ -99,6 +105,39 @@ test('if the store is unreachable, requests are let through rather than refused'
   try {
     const r = await attempt()
     assert.equal(r.status, 403, r.text)
+  } finally {
+    console.error = error
+    down = false
+  }
+})
+
+// ── ended sessions ──────────────────────────────────────────────────────────
+test('an ended session is listed in the shared database until its cookie would expire', async () => {
+  const { endSession, isSessionEnded, SHARED } = require('../lib/revocation')
+  assert.equal(SHARED, true)
+  await endSession('sid-ended-here', Date.now() + 60_000)
+  const e = data.get('aepqb:ended:sid-ended-here')
+  assert.ok(e, 'listed under its id')
+  assert.ok(e.expiresAt > Date.now() + 55_000 && e.expiresAt <= Date.now() + 60_000)
+  assert.equal(await isSessionEnded('sid-ended-here'), true)
+  assert.equal(await isSessionEnded('sid-never-ended'), false)
+})
+
+test('a session ended by another instance is refused here too', async () => {
+  const { isSessionEnded } = require('../lib/revocation')
+  // another instance wrote it straight to the database
+  data.set('aepqb:ended:sid-ended-elsewhere', { value: '1', expiresAt: Date.now() + 60_000 })
+  assert.equal(await isSessionEnded('sid-ended-elsewhere'), true)
+})
+
+test('if the database is unreachable, sessions are let through rather than refused', async () => {
+  const { isSessionEnded } = require('../lib/revocation')
+  data.set('aepqb:ended:sid-unreachable', { value: '1', expiresAt: Date.now() + 60_000 })
+  down = true
+  const error = console.error
+  console.error = () => {}
+  try {
+    assert.equal(await isSessionEnded('sid-unreachable'), false)
   } finally {
     console.error = error
     down = false

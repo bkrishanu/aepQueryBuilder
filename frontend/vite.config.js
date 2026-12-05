@@ -2,6 +2,7 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { defineConfig } from 'vite'
 import { readFileSync } from 'node:fs'
+import process from 'node:process'
 
 // The security headers (Content-Security-Policy, X-Frame-Options, …) are set by
 // Vercel from ../vercel.json; `vite preview` serves the build with the same ones,
@@ -10,6 +11,8 @@ const securityHeaders = Object.fromEntries(
   JSON.parse(readFileSync(new URL('../vercel.json', import.meta.url), 'utf8'))
     .headers.find(h => h.source === '/(.*)').headers.map(h => [h.key, h.value]),
 )
+
+const apiTarget = process.env.API_PROXY_TARGET || 'http://localhost:4000'
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
@@ -29,14 +32,15 @@ export default defineConfig({
       },
     },
   },
-  // Dev proxy: forwards /api/* to the local Express backend.
-  // In production (Vercel), /api/* is served by serverless functions on the same domain
-  // so no proxy is needed — the 'server' block is ignored during 'vite build'.
+  // Dev and preview proxy: forwards /api/* to the local Express backend
+  // (API_PROXY_TARGET, default http://localhost:4000; the browser test points it
+  // at its own backend). In production (Vercel), /api/* is served by the backend
+  // service on the same domain, so no proxy is needed.
   preview: {
     headers: securityHeaders,
     proxy: {
       '/api': {
-        target: 'http://localhost:4000',
+        target: apiTarget,
         changeOrigin: true,
       },
     },
@@ -44,7 +48,7 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': {
-        target: 'http://localhost:4000',
+        target: apiTarget,
         changeOrigin: true,
       },
     },

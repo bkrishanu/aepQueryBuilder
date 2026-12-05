@@ -1,4 +1,5 @@
 const crypto = require('crypto')
+const { newSessionId, endSession, isSessionEnded } = require('./revocation')
 
 // ─── credential session ──────────────────────────────────────────────────────
 // The uploaded config (API_KEY, CLIENT_SECRET, …) is never stored in the browser.
@@ -6,7 +7,9 @@ const crypto = require('crypto')
 // back as an HttpOnly + SameSite=Strict cookie that page scripts cannot read.
 // Every AEP route decrypts its credentials from that cookie (requireSession), so
 // secrets never travel in request bodies or sit in browser storage. Stateless by
-// design: nothing is kept server-side, which also works on serverless hosts.
+// design: no credentials are kept server-side, which also works on serverless
+// hosts. Only the random ids of sessions that were ended early are listed
+// (revocation.js), so a copied cookie stops working after Forget / Disconnect.
 
 const SESSION_COOKIE = 'aep_session'
 const SESSION_TTL_MS = 60 * 60 * 1000 // 1 hour — the UI counts down to it and warns 10 minutes before
@@ -62,10 +65,31 @@ function readCookie(req, name) {
   return null
 }
 
-function readSession(req) {
+/** Sealed session payload for a new cookie: { c: credentials, exp, sid }. */
+const newSession = (c, ttlMs) => ({ c, exp: Date.now() + ttlMs, sid: newSessionId() })
+
+/** The session in cookie `name`, unless it is missing, invalid, expired or ended. */
+async function readSessionCookie(req, name, aad = SESSION_AAD) {
   if (!SESSION_KEY) return null
-  const token = readCookie(req, SESSION_COOKIE)
-  return token ? unseal(token) : null
+  const token = readCookie(req, name)
+  const session = token ? unseal(token, aad) : null
+  if (typeof session?.sid !== 'string') return null // also cookies sealed before sessions had ids
+  return (await isSessionEnded(session.sid)) ? null : session
+}
+
+const readSession = (req) => readSessionCookie(req, SESSION_COOKIE)
+
+/**
+ * End the session in cookie `name`, if there is one: its id is listed as ended,
+ * so a copy of the cookie stops working too. The caller clears or replaces the
+ * cookie itself. A failure to reach the shared list is logged, not raised.
+ */
+async function endSessionCookie(req, name, aad = SESSION_AAD) {
+  if (!SESSION_KEY) return
+  const token = readCookie(req, name)
+  const session = token ? unseal(token, aad) : null
+  if (!session) return
+  await endSession(session.sid, session.exp).catch(err => console.error(`Could not record the ended session: ${err.message}`))
 }
 
 function cookieOptions(req) {
@@ -81,9 +105,9 @@ const sessionMisconfigured = (res) =>
   res.status(500).json({ error: 'Server misconfigured: SESSION_SECRET (32+ characters) must be set.' })
 
 /** Route guard: replaces any client-sent credential fields with the session's. */
-function requireSession(req, res, next) {
+async function requireSession(req, res, next) {
   if (!SESSION_KEY) return sessionMisconfigured(res)
-  const session = readSession(req)
+  const session = await readSession(req)
   if (!session) {
     return res.status(401).json({ error: 'Session expired or missing — please re-upload your config file.', code: 'SESSION_REQUIRED' })
   }
@@ -95,5 +119,6 @@ function requireSession(req, res, next) {
 
 module.exports = {
   SESSION_COOKIE, SESSION_TTL_MS, CRED_FIELDS, SESSION_KEY, MAX_COOKIE_VALUE,
-  seal, unseal, readCookie, readSession, cookieOptions, sessionMisconfigured, requireSession,
+  seal, unseal, readCookie, newSession, readSessionCookie, readSession, endSessionCookie,
+  cookieOptions, sessionMisconfigured, requireSession,
 }

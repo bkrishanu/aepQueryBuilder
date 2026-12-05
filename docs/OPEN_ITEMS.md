@@ -1,0 +1,162 @@
+# Open items
+
+Last review: 2026-12-06, after the open-item fixes
+(see [IMPROVEMENTS.md §6.2](IMPROVEMENTS.md#62-open-item-fixes-2026-12-06)).
+
+No open bugs or security issues. Two checks are due after the next push, one setting
+needs to be switched on in Vercel, and two small items are left.
+
+| # | Item | Kind | Effort | Status |
+|---|------|------|--------|--------|
+| 1 | Unused `@vercel/node` dev dependency causes audit warnings | Housekeeping | S | **Done** |
+| 2 | Confirm Vercel's function time limit matches the query time limits | Configuration | — | **Done** — 300 s confirmed |
+| 3 | Tabs and query history stay in browser storage after **Forget** | Privacy | S | **Won't do** — decided 2026-12-06 |
+| 4 | A failed Cancel can show other people's SQL in the console | Privacy | S | **Done** |
+| 5 | A copied session cookie keeps working until it expires | Security | M | **Done** |
+| 6 | Very large runs can hold many rows in browser memory | Robustness | S | **Done** |
+| 7 | The browser tests aren't in CI | Testing | M | **Done** — check the first CI run |
+| 8 | Vercel deploys even when CI fails | Process | S | **Needs a setting in Vercel** |
+| 9 | Check `/api/*` still works on the first deployment without `backend/vercel.json` | Deployment | — | Check after the next push |
+| 10 | Ending sessions adds one Redis call per API request | Performance (trade-off) | — | Accepted |
+| 11 | Frontend lint warnings in older code | Code quality | S | Open — optional |
+
+---
+
+## Resolved
+
+### 1. Unused dev dependencies
+
+`@vercel/node` and the legacy `backend/vercel.json` it belonged to are removed: Vercel
+deploys from the root `vercel.json` (`services`). The remaining audit findings came from
+`nodemon` (through `minimatch`), so `npm run dev` now uses Node's built-in
+`node --watch` instead. `npm audit` reports **0 vulnerabilities** in both apps, including
+dev dependencies.
+
+### 2. Vercel's function time limit
+
+Project → Settings → Functions shows a default maximum duration of **300 s**, the value
+`QUERY_STATEMENT_TIMEOUT` (240 s) and `QUERY_RUN_TIMEOUT` (280 s) assume. If it is ever
+lowered, set both a little below the new limit and redeploy.
+
+### 3. Tabs and query history after Forget
+
+Not changed, by decision: tabs and history stay in `localStorage` after **Forget**.
+
+### 4. Other people's SQL in the Cancel diagnostics
+
+When Cancel can't find the running query through the Query Service API, the response now
+lists only the state and client of the recent queries it saw, never their SQL.
+
+### 5. Copied session cookies
+
+Each session cookie now carries a random session id. **Forget**, Direct **Disconnect** and
+signing in again (a new config upload, or Direct **Connect**) list the old id as ended until
+the cookie would have expired, and a listed id is refused like an expired cookie. A copy
+of the cookie taken elsewhere stops working at the same moment.
+
+- The list lives in the Upstash Redis database that already holds the rate-limit counters
+  (keys `aepqb:ended:{id}`, which expire with the cookie), so every server instance sees it.
+  Without Redis, each instance keeps its own list.
+- If Redis can't be reached, sessions are let through and the error is logged, as the
+  rate limits do.
+- Cookies issued before this change have no id and are refused, so everyone signs in again
+  once after the deploy.
+
+### 6. Rows held in browser memory
+
+`QUERY_MAX_RUN_ROWS` (default 50,000; `0` turns it off) caps the rows one run returns
+across all its result sets. A result set cut short by it is marked `truncated` and
+`runLimit`, and the results show *"Run row limit reached"* instead of the per-result-set
+message. Each result set is still capped at `QUERY_MAX_ROWS` (10,000).
+
+### 7. Browser tests in CI
+
+`frontend/e2e/run.mjs` (`npm run build && npm run test:e2e`) drives the production build in
+headless Chrome or Edge, against the backend with Adobe's APIs faked and the fake
+PostgreSQL server (`backend/test/helpers/e2e-server.js`). It needs no credentials. Its 24
+checks cover:
+
+- headers and the Content-Security-Policy, with no violations or console errors
+- AEP upload, Load Sandboxes and Connect
+- Format and running a query
+- both connections surviving a reload
+- **Forget** and **Disconnect** ending the session, so a copied cookie is refused
+- Connect right after Disconnect on a slow network
+- the app refusing to load inside another site's frame
+
+CI runs it as the *Browser test* job. It passes locally (Edge on Windows). **Check:** the
+first run on GitHub's runner, which uses its preinstalled Chrome with `--no-sandbox`.
+
+---
+
+## Still open
+
+### 8. Deploys don't wait for CI
+
+This is a Vercel project setting and can't be made from the repository. **To do:**
+Vercel → Project → Settings → **Deployment Checks** → add the GitHub checks
+*Backend lint and tests*, *Frontend lint, tests and build* and *Browser test*.
+
+Vercel then still builds every push, but promotes it to production only once those checks
+pass. The README's deployment steps include this.
+
+### 9. First deployment without `backend/vercel.json`
+
+The legacy file (`builds` with `@vercel/node`, and a catch-all route) is gone. The root
+`vercel.json` already defines the backend service and its entry point, so nothing should
+change. **Check after the next push:** `GET /api/config` answers, and a sign-in and a query
+work on the live site.
+
+### 10. One Redis call per API request
+
+To refuse ended sessions, every request that reads a session cookie asks Redis whether its
+id was ended (one `EXISTS`, typically a few milliseconds from Vercel to Upstash).
+
+**Status:** accepted. A short in-process cache could save the call for repeated requests,
+but it would let an ended session through for the cache's lifetime.
+
+### 11. Frontend lint warnings
+
+`npm run lint` passes, with warnings in code this review didn't change:
+
+- an unused `sqlHighlightStyle` array in `SqlEditor.jsx`
+- a "refs during render" warning in `SqlEditor.jsx`; the ref is only passed to the
+  keymap, not read, so this one is a false alarm
+- three "setState in an effect" warnings in `DatasetExplorer.jsx`, where effects reset state
+  when the sandbox changes
+- an unused catch parameter in `public/theme-init.js`
+
+None of them changes behaviour.
+
+**Option:** delete the unused array and the catch parameter. Restructuring the explorer's
+effects isn't worth the risk for a warning.
+
+---
+
+## Checked and fine
+
+These were checked during the review and need no action:
+
+- **Dependencies:** `npm audit` reports no known vulnerabilities in either app, dev
+  dependencies included.
+- **Ended sessions:**
+  - unit tests cover ending a session, signing in again, Direct Disconnect, a session ended
+    on another instance, and Redis being unreachable
+  - the browser test confirms that a copied cookie is refused after Forget and after
+    Disconnect, and fails when the check is switched off
+- **Run row cap:** tested across several result sets; a new run starts with a fresh budget.
+  The cursor path (plain PostgreSQL) applies the same budget, by the same rule as the
+  per-result-set limit.
+- **Rate-limit spoofing:** a client-sent `X-Forwarded-For` header doesn't change the
+  rate-limit key.
+- **Shared store:** `GET /api/config` reports `rateLimitStore: "shared"` on the live site.
+- **Frontend rendering:** no raw-HTML rendering anywhere; query results and errors go
+  through React's normal escaping.
+- **Dataset Explorer:**
+  - schema ids are either reshaped into a registry id with no `/`, or URL-encoded
+  - merge-policy ids are URL-encoded
+  - every call goes to `platform.adobe.io` with the user's own token
+- **Cancel tokens:** sealed by the server, so they can't be forged to target another host.
+  A token only sends a CancelRequest to the connection of the run that issued it.
+- **Explain:** runs `EXPLAIN` only for the statements Run would execute, each sent on its
+  own.

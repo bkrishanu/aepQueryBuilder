@@ -78,8 +78,9 @@ async function cancelViaQueryApi(creds, sandbox, statement, startedAt, isAborted
     cancelled: false,
     attempts: QS_LOOKUP_ATTEMPTS,
     scanned: queries.length,
-    // what the API did return, to show why nothing matched
-    recent: queries.slice(0, 5).map(q => ({ state: q.state, client: q.client, sql: normalizeSql(q.request?.sql).slice(0, 80) })),
+    // what the API did return, to show why nothing matched: state and client
+    // only, since these can be other people's queries — never their SQL
+    recent: queries.slice(0, 5).map(q => ({ state: q.state, client: q.client })),
   }
 }
 
@@ -105,7 +106,7 @@ router.post('/api/query/cancel', async (req, res) => {
     if (t.mode !== 'aep') return null
     if (typeof statement !== 'string' || !statement.trim()) return { cancelled: false, error: 'No statement given.' }
     if (!isQsCancellable(statement)) return { cancelled: false, unsupported: true }
-    const session = readSession(req)
+    const session = await readSession(req)
     if (!session || session.c.IMS_ORG !== t.org) return { cancelled: false, error: 'No matching credential session.' }
     try {
       let gone = false

@@ -27,7 +27,7 @@ const CANCEL_TOKEN_TTL_MS = 6 * 60 * 60 * 1000
  * Shared body of /api/query and /api/query/direct. Streams newline-delimited JSON:
  *   { type: 'started', cancelToken, limits }  — once connected; cancelToken is null
  *                                        when no SESSION_SECRET is configured;
- *                                        limits = { maxRows, pageSize, batchSize }
+ *                                        limits = QUERY_LIMITS (maxRows, maxRunRows, …)
  *   { type: 'statement', index, startedAt }   — before each statement runs
  *   { type: 'columns', seq, index, columns }  — result set `seq` of statement `index`
  *                                        opens; columns = [{ name, label, dataTypeID }]

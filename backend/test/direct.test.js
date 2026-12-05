@@ -18,6 +18,7 @@ before(async () => {
     DIRECT_ALLOW_PRIVATE: 'true',
     QUERY_USE_CURSOR: 'false',
     QUERY_MAX_ROWS: '3',
+    QUERY_MAX_RUN_ROWS: '5',
     QUERY_STATEMENT_TIMEOUT: '1',
     LOG_REQUESTS: 'true',
   })
@@ -122,6 +123,19 @@ pgTest('QUERY_MAX_ROWS caps a result set and marks it truncated', {}, async () =
   assert.equal(r.results[0].truncated, true)
 })
 
+pgTest('QUERY_MAX_RUN_ROWS caps the rows of the whole run, across result sets', {}, async () => {
+  const r = await api.query('/query/direct', { queries: ['select many', 'select many', 'select many', 'select 1'] })
+  assert.deepEqual(r.results.map(x => x.rowCount), [3, 2, 0, 0])
+  assert.deepEqual(r.results.map(x => !!x.truncated), [true, true, true, true])
+  // the first stopped at its own limit, the rest at the run's
+  assert.deepEqual(r.results.map(x => !!x.runLimit), [false, true, true, true])
+  assert.ok(r.results.every(x => x.status === 'success'))
+  // a new run starts with a fresh budget
+  const again = await api.query('/query/direct', { queries: ['select many'] })
+  assert.equal(again.rows(0).length, 3)
+  assert.ok(!again.results[0].runLimit)
+})
+
 pgTest('one statement with two result sets gives two entries', {}, async () => {
   const r = await api.query('/query/direct', { queries: ['select two sets'] })
   assert.equal(r.results.length, 2)
@@ -207,6 +221,7 @@ pgTest('/api/config reports the limits', {}, async () => {
   const r = await api.request('GET', '/config')
   assert.equal(r.data.limits.statementTimeoutMs, 1000)
   assert.equal(r.data.limits.maxRows, 3)
+  assert.equal(r.data.limits.maxRunRows, 5)
 })
 
 pgTest('a tampered cookie is refused', {}, async () => {
@@ -219,12 +234,19 @@ pgTest('a tampered cookie is refused', {}, async () => {
 })
 
 pgTest('disconnect clears the cookie and queries are refused afterwards', {}, async () => {
+  const copy = startClientLike(api)
+  copy.cookies.aep_direct = api.cookies.aep_direct
+  assert.equal((await copy.request('GET', '/connect/direct')).status, 200)
   const d = await api.request('DELETE', '/connect/direct')
   assert.equal(d.status, 204)
   assert.equal(api.cookies.aep_direct, undefined)
   const r = await api.request('POST', '/query/direct', { queries: ['select 1'] })
   assert.equal(r.status, 401)
   assert.equal(r.data.code, 'DIRECT_SESSION_REQUIRED')
+  // a copy of the cookie taken before Disconnect no longer works either
+  const c = await copy.request('POST', '/query/direct', { queries: ['select 1'] })
+  assert.equal(c.status, 401)
+  assert.equal(c.data.code, 'DIRECT_SESSION_REQUIRED')
 })
 
 /** A second browser: same server, empty cookie jar. */

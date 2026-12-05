@@ -30,7 +30,7 @@ app.use(requestLog)
 app.use(apiHeaders)
 
 /**
- * GET /api/config → { defaultPort, limits: { maxRows, pageSize, batchSize, statementTimeoutMs, runTimeoutMs },
+ * GET /api/config → { defaultPort, limits: { maxRows, maxRunRows, pageSize, batchSize, statementTimeoutMs, runTimeoutMs },
  *                     rateLimitStore: 'shared' | 'memory' }
  * Non-secret settings the UI needs so it never hard-codes its own copies.
  */

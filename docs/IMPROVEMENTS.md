@@ -307,6 +307,8 @@ help debug production issues.
 
 ## 6. What's left
 
+The items still open after the latest review are tracked in [OPEN_ITEMS.md](OPEN_ITEMS.md).
+
 The original order (quick fixes → hardening → features) has been worked through, and §1.4's
 statement timeout is in (`QUERY_STATEMENT_TIMEOUT`), §5.1 tests and §5.2 CI are done
 (see the README's *Testing* section), and so are §3.3, §5.3, §5.4, §5.5 and §5.6.
@@ -332,6 +334,19 @@ A second review of the code found these, all fixed:
 | Rate-limit counters per function instance | Optional shared Redis store (`RATE_LIMIT_REDIS_URL` / `_TOKEN`) |
 | A run of several slow statements could outlast Vercel's function limit | `QUERY_RUN_TIMEOUT` (280 s) caps a whole run |
 | After a reload, AEP mode needed Load Sandboxes and Connect again | The tab's mode, sandbox and connection come back; Direct asks `GET /api/connect/direct` |
+
+### 6.2 Open-item fixes (2026-12-06)
+
+From [OPEN_ITEMS.md](OPEN_ITEMS.md):
+
+| Item | Fix |
+|---|---|
+| Audit warnings from dev-only packages | `@vercel/node` and the legacy `backend/vercel.json` removed; `nodemon` replaced by `node --watch`. `npm audit` is clean in both apps |
+| Cancel diagnostics listed other people's SQL | Only their state and client are returned and logged |
+| A copied session cookie worked until it expired | Sessions carry a random id; Forget, Disconnect and signing in again list it as ended (shared through the Redis store), so copies are refused. Cookies issued before this change have no id and are refused once — sign in again |
+| A run could send hundreds of thousands of rows to the browser | `QUERY_MAX_RUN_ROWS` (50,000) caps the rows of a whole run; result sets it cuts short are marked `runLimit` |
+| Browser test run by hand only | `frontend/e2e/run.mjs` (24 checks) against fake Adobe APIs and a fake PostgreSQL server, in CI as *Browser test* |
+| Vercel's function time limit unconfirmed | Confirmed at 300 s, which `QUERY_RUN_TIMEOUT` (280 s) assumes |
 
 **Not planned (decided 2026-12-06):** the remaining features — §4.3 saved queries, §4.5 autocomplete,
 §4.6 Direct explorer, §4.11 charts, the rest of §4.13 shortcuts — and the dataset metadata columns in

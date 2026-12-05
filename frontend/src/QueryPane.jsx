@@ -111,7 +111,7 @@ async function streamQuery(endpoint, body, signal, onMessage) {
 //
 // results: null
 //        | { sets: [{ statement, index, status, columns: [{ name, label }], rows: [[…]], rowCount,
-//                    command, duration, truncated?, error?, code?, position? }],
+//                    command, duration, truncated?, runLimit?, error?, code?, position? }],
 //            duration, limits: { maxRows, pageSize }, runId }
 //        | { cancelled: true, unconfirmed?: true, detached?: true }
 //        | { error }   — the request itself failed (auth, connection, …)
@@ -173,7 +173,7 @@ const QueryPane = forwardRef(function QueryPane({
       addLog('warn', `Query Service API cancel failed${r.status ? ` (HTTP ${r.status})` : ''}: ${r.error}`)
     } else {
       addLog('warn', `Query Service API: query not found after ${r.attempts} lookups (${r.scanned} recent queries).`)
-      ;(r.recent || []).forEach(q => addLog('info', `  recent: [${q.state}] [${q.client || '—'}] ${q.sql}`))
+      ;(r.recent || []).forEach(q => addLog('info', `  recent: [${q.state}] [${q.client || '—'}]`))
     }
   }
 
@@ -258,7 +258,8 @@ const QueryPane = forwardRef(function QueryPane({
       const tag = sets.length > 1 ? `Query ${i + 1}` : 'Query'
       if (set.status === 'success') {
         addLog('info', `${tag} succeeded: ${describeSet(set)}.`)
-        if (set.truncated) addLog('warn', `${tag}: results limited to the first ${plural(set.rows.length, 'row')} — add a LIMIT or WHERE clause to narrow them.`)
+        if (set.runLimit) addLog('warn', `${tag}: results limited to the first ${plural(set.rows.length, 'row')} — the run reached its total row limit; run fewer large queries at once, or add a LIMIT or WHERE clause.`)
+        else if (set.truncated) addLog('warn', `${tag}: results limited to the first ${plural(set.rows.length, 'row')} — add a LIMIT or WHERE clause to narrow them.`)
       }
       else if (set.status === 'error') addLog('error', `${tag} failed${set.code ? ` [${set.code}]` : ''}: ${set.error}`)
       else if (set.status === 'cancelled') addLog('warn', `${tag} cancelled on the server: ${set.error}`)
@@ -394,7 +395,7 @@ const QueryPane = forwardRef(function QueryPane({
         isQS: isQueryServiceTarget(endpoint, payload), detached: false,
         current: null,       // { index, startedAt } of the statement running on the server
         cancelRequested: false, cancelIndex: -1, cancelSentFor: null, timer: 0,
-        limits: null,        // { maxRows, pageSize, batchSize } from the server
+        limits: null,        // { maxRows, maxRunRows, pageSize, batchSize, … } from the server
         rowsBySeq: [],       // streamed rows per result set
         received: 0,
       }
@@ -923,8 +924,17 @@ function ResultSet({ set, title, multi = false, pageSize = FALLBACK_PAGE_SIZE, c
         <div role="status" className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-800">
           <TriangleAlert size={14} strokeWidth={2.25} className="mt-px shrink-0 text-amber-600" />
           <span>
-            <span className="font-medium">Maximum result limit reached.</span>{' '}
-            Results limited to the first {plural(fetched, 'row')} — add a LIMIT or WHERE clause to narrow the query.
+            {set.runLimit ? (
+              <>
+                <span className="font-medium">Run row limit reached.</span>{' '}
+                The queries in this run returned the most rows one run may return, so this result stops at {plural(fetched, 'row')} — run fewer large queries at once, or add a LIMIT or WHERE clause.
+              </>
+            ) : (
+              <>
+                <span className="font-medium">Maximum result limit reached.</span>{' '}
+                Results limited to the first {plural(fetched, 'row')} — add a LIMIT or WHERE clause to narrow the query.
+              </>
+            )}
           </span>
         </div>
       )}

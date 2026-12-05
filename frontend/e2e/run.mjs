@@ -1,0 +1,210 @@
+// Browser test: drives the production build (vite preview, with the production
+// security headers) in headless Chrome or Edge, against the backend with faked
+// Adobe APIs and a fake PostgreSQL server (backend/test/helpers/e2e-server.js),
+// so it needs no credentials and reaches nothing outside the machine.
+//
+//   npm run build && npm run test:e2e
+//
+// The browser is found at CHROME_PATH, else at the usual Chrome / Chromium /
+// Edge install paths. Needs the backend's packages installed (cd backend && npm ci)
+// and openssl (for the fake server's certificate).
+import puppeteer from 'puppeteer-core'
+import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import process from 'node:process'
+import { fileURLToPath } from 'node:url'
+
+const FRONTEND = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const BACKEND_PORT = 4130
+const SITE_PORT = 4173
+const SITE = `http://127.0.0.1:${SITE_PORT}`
+
+const BROWSERS = [
+  process.env.CHROME_PATH,
+  '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser',
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+  'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+]
+
+let failures = 0
+const check = (name, ok, detail = '') => {
+  if (!ok) failures++
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${!ok && detail ? `  — ${detail}` : ''}`)
+}
+const sleep = (ms) => new Promise(r => setTimeout(r, ms))
+
+/** Start a child process; resolves once `ready(output so far)` is true. */
+function start(name, cmd, args, opts, ready) {
+  const child = spawn(cmd, args, { ...opts, stdio: ['ignore', 'pipe', 'pipe'] })
+  let out = ''
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${name} did not start:\n${out}`)), 30000)
+    const onData = (d) => {
+      out += d
+      if (ready(out)) { clearTimeout(timer); resolve({ child, output: () => out }) }
+    }
+    child.stdout.on('data', onData)
+    child.stderr.on('data', onData)
+    child.on('exit', (code) => { clearTimeout(timer); reject(new Error(`${name} exited (${code}):\n${out}`)) })
+  })
+}
+
+const children = []
+let browser
+try {
+  if (!fs.existsSync(path.join(FRONTEND, 'dist', 'index.html'))) throw new Error('No build found: run `npm run build` first.')
+  const executablePath = BROWSERS.find(p => p && fs.existsSync(p))
+  if (!executablePath) throw new Error('No Chrome, Chromium or Edge found: set CHROME_PATH.')
+
+  const backend = await start('backend', process.execPath, [path.join(FRONTEND, '..', 'backend', 'test', 'helpers', 'e2e-server.js')],
+    { env: { ...process.env, PORT: String(BACKEND_PORT) } }, (out) => /ready \d+/.test(out))
+  children.push(backend.child)
+  const pgPort = /ready (\d+)/.exec(backend.output())[1]
+
+  const preview = await start('vite preview', process.execPath,
+    [path.join(FRONTEND, 'node_modules', 'vite', 'bin', 'vite.js'), 'preview', '--host', '127.0.0.1', '--port', String(SITE_PORT), '--strictPort'],
+    { cwd: FRONTEND, env: { ...process.env, API_PROXY_TARGET: `http://127.0.0.1:${BACKEND_PORT}` } }, (out) => out.includes(String(SITE_PORT)))
+  children.push(preview.child)
+
+  const configPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'aepqb-e2e-')), 'config.json')
+  fs.writeFileSync(configPath, JSON.stringify({ API_KEY: 'e2e-client-id', CLIENT_SECRET: 'e2e-client-secret', SCOPES: 'openid, AdobeID', IMS_ORG: 'E2E@AdobeOrg' }))
+  const password = 'e2e-direct-password'
+  const connectString = `psql "sslmode=require host=127.0.0.1 port=${pgPort} dbname=dev:all user=e2e password=${password}"`
+
+  browser = await puppeteer.launch({ executablePath, headless: true, args: process.env.CI ? ['--no-sandbox'] : [] })
+  const page = await browser.newPage()
+  const consoleErrors = []
+  page.on('console', m => { if (m.type() === 'error') consoleErrors.push(m.text().slice(0, 200)) })
+  page.on('pageerror', e => consoleErrors.push(`pageerror: ${e.message.slice(0, 200)}`))
+  const chunks = new Set()
+  page.on('response', r => { const m = /assets\/(\w+)-/.exec(r.url()); if (m) chunks.add(m[1]) })
+  await page.evaluateOnNewDocument(() => {
+    document.addEventListener('securitypolicyviolation', e => {
+      const list = JSON.parse(sessionStorage.getItem('__csp') || '[]')
+      list.push(`${e.violatedDirective} ${e.blockedURI}`)
+      sessionStorage.setItem('__csp', JSON.stringify(list))
+    })
+  })
+
+  const text = () => page.evaluate(() => document.body.innerText)
+  const waitText = (re, timeout = 15000) => page.waitForFunction((src) => new RegExp(src).test(document.body.innerText), { timeout }, re.source).then(() => true, () => false)
+  const clickButton = (label) => page.evaluate((label) => {
+    const b = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === label && !b.disabled)
+    if (b) b.click()
+    return !!b
+  }, label)
+  const PILLS = ['Connected', 'Not connected', 'Connecting…', 'Failed']
+  const pill = () => page.evaluate((labels) => labels.find(l => [...document.querySelectorAll('span,div')].some(e => e.childElementCount === 0 && e.textContent.trim() === l)), PILLS)
+  const waitPill = (label, timeout = 15000) => page.waitForFunction((l) => [...document.querySelectorAll('span,div')].some(e => e.childElementCount === 0 && e.textContent.trim() === l), { timeout }, label).then(() => true, () => false)
+  const directStatus = () => page.evaluate(async () => (await fetch('/api/connect/direct')).status)
+
+  // ── page load under the production headers ──
+  const res = await page.goto(SITE, { waitUntil: 'networkidle0' })
+  const h = res.headers()
+  check('page served with CSP, X-Frame-Options, nosniff', /script-src 'self'/.test(h['content-security-policy'] || '') && h['x-frame-options'] === 'DENY' && h['x-content-type-options'] === 'nosniff')
+  check('theme set before first paint by theme-init.js', await page.evaluate(() => !!document.documentElement.style.colorScheme))
+  check('app renders, not connected', /AEP Query/.test(await text()) && (await pill()) === 'Not connected')
+
+  // ── AEP: upload, load sandboxes, connect ──
+  await (await page.$('input[type=file]')).uploadFile(configPath)
+  check('config upload verified', await waitText(/Config verified/))
+  await clickButton('Load Sandboxes')
+  const loaded = await page.waitForFunction(() => document.querySelector('select')?.options.length > 1, { timeout: 15000 }).then(() => true, () => false)
+  check('sandboxes load', loaded)
+  await page.select('select', 'dev')
+  await clickButton('Connect')
+  check('AEP connect', await waitPill('Connected'))
+  await sleep(1000)
+  check('Dataset Explorer chunk loads under the CSP', chunks.has('DatasetExplorer'), [...chunks].join(','))
+
+  // ── reload restores the AEP connection ──
+  await page.reload({ waitUntil: 'networkidle0' })
+  check('after reload: AEP connection restored', await waitPill('Connected') && /Connecting to sandbox "dev"/.test(await text()))
+  check('after reload: the sandbox is still selected', await page.evaluate(() => document.querySelector('select')?.value) === 'dev')
+
+  // ── format, then run from the editor ──
+  await page.click('.cm-content')
+  await page.keyboard.down('Control'); await page.keyboard.press('KeyA'); await page.keyboard.up('Control')
+  await page.keyboard.type('select 1 as one, 2 as two')
+  await page.keyboard.down('Control'); await page.keyboard.down('Shift'); await page.keyboard.press('KeyF'); await page.keyboard.up('Shift'); await page.keyboard.up('Control')
+  await page.waitForFunction(() => (document.querySelector('.cm-content')?.innerText || '').split('\n').length > 1, { timeout: 10000 }).catch(() => {})
+  const formatted = await page.evaluate(() => document.querySelector('.cm-content')?.innerText || '')
+  check('Format works (formatter chunk loads under the CSP)', chunks.has('sqlFormat') && formatted.split('\n').length > 1 && /SELECT/.test(formatted), [...chunks].join(','))
+  const queryResponse = page.waitForResponse(r => r.url().endsWith('/api/query'), { timeout: 15000 })
+  await page.keyboard.down('Control'); await page.keyboard.press('Enter'); await page.keyboard.up('Control')
+  const q = await queryResponse
+  check('the query runs (Ctrl+Enter)', q.status() === 200 && /"type":"done"/.test(await q.text()))
+  check('the results grid shows the row', await waitText(/1 row · 1 col/))
+
+  // ── Forget ends the AEP session, copies included ──
+  const sessionCookie = (await page.cookies(`${SITE}/api`)).find(c => c.name === 'aep_session')
+  await clickButton('Disconnect')
+  check('AEP disconnect', await waitPill('Not connected', 5000))
+  await clickButton('Forget')
+  await sleep(500)
+  const copyStatus = await fetch(`${SITE}/api/session`, { headers: { Cookie: `aep_session=${sessionCookie?.value}` } }).then(r => r.status)
+  check('Forget ends the session: a copy of the cookie is refused', !!sessionCookie && copyStatus === 401, `status ${copyStatus}`)
+
+  // ── Direct: connect, reload, Disconnect ──
+  await page.evaluate(() => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Direct Connection').click())
+  await page.type('input[placeholder^="Paste psql"], textarea[placeholder^="Paste psql"]', connectString)
+  await clickButton('Fill Fields')
+  check('the connect string fills the fields; the password is not logged', /filled host, port, dbName, user, password/.test(await text()) && !(await text()).includes(password))
+  await clickButton('Connect')
+  check('Direct connect', await waitPill('Connected'))
+  await page.reload({ waitUntil: 'networkidle0' })
+  check('after reload: Direct mode and connection restored', await waitPill('Connected') && /restored after reload/.test(await text()))
+
+  // a slow network: the clear-cookie request reaches the server late, and
+  // Connect is clicked while it is still on its way
+  await page.setRequestInterception(true)
+  const delayDelete = (r) => {
+    if (r.method() === 'DELETE' && r.url().endsWith('/api/connect/direct')) setTimeout(() => r.continue(), 2500)
+    else r.continue()
+  }
+  page.on('request', delayDelete)
+  await clickButton('Disconnect')
+  await waitPill('Not connected', 5000)
+  await clickButton('Connect')
+  const reconnected = await waitPill('Connected')
+  await sleep(3500)
+  page.off('request', delayDelete)
+  await page.setRequestInterception(false)
+  const statusAfterRace = await directStatus()
+  check('Connect right after Disconnect keeps the new connection', reconnected && statusAfterRace === 200, `reconnected ${reconnected}, cookie check ${statusAfterRace}`)
+
+  const directCookie = (await page.cookies(`${SITE}/api`)).find(c => c.name === 'aep_direct')
+  await clickButton('Disconnect')
+  const pillOk = await waitPill('Not connected', 5000)
+  await sleep(500)
+  check('Direct disconnect clears the cookie', pillOk && (await directStatus()) === 401)
+  const directCopy = await fetch(`${SITE}/api/connect/direct`, { headers: { Cookie: `aep_direct=${directCookie?.value}` } }).then(r => r.status)
+  check('Disconnect ends the connection: a copy of the cookie is refused', !!directCookie && directCopy === 401, `status ${directCopy}`)
+  await page.reload({ waitUntil: 'networkidle0' })
+  check('after reload while disconnected: stays disconnected, in Direct mode', (await pill()) === 'Not connected' && /Fill Fields/.test(await text()))
+
+  // ── framing is refused ──
+  const framer = await browser.newPage()
+  await framer.setContent(`<iframe src="${SITE}" width="400" height="300"></iframe>`)
+  await sleep(1500)
+  const framed = await framer.frames()[1]?.evaluate(() => document.body?.innerText || '').catch(() => '')
+  check('the app refuses to load inside another site\'s frame', !/AEP Query/.test(framed || ''))
+
+  const csp = await page.evaluate(() => JSON.parse(sessionStorage.getItem('__csp') || '[]'))
+  check('no Content-Security-Policy violations', csp.length === 0, csp.join(' | '))
+  // 401s are expected: the reload probes and the checks after Disconnect
+  const errors = consoleErrors.filter(e => !/status of 401|Failed to load resource/.test(e))
+  check('no unexpected console errors', errors.length === 0, errors.join(' | '))
+} catch (err) {
+  failures++
+  console.log(`FAIL  ${err.message}`)
+} finally {
+  await browser?.close()
+  for (const c of children) c.kill()
+}
+console.log(failures ? `\n${failures} FAILED` : '\nall passed')
+process.exit(failures ? 1 : 0)

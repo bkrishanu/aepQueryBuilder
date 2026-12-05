@@ -100,12 +100,13 @@ node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
 |----------|---------|---------|
 | `PG_DEFAULT_PORT` | `80` | Port used when a connection gives none (Query Service listens on 80; use 5432 for plain Postgres) |
 | `QUERY_MAX_ROWS` | `10000` | Rows returned per result set; the rest are not fetched |
+| `QUERY_MAX_RUN_ROWS` | `50000` | Rows returned in all by one run (every result set of one request), since the browser keeps every row it is sent. A result set cut short by it is marked as reaching the run's row limit. `0` turns it off |
 | `QUERY_PAGE_SIZE` | `100` | Rows per page in the results grid |
 | `QUERY_CURSOR_BATCH_SIZE` | `500` | Rows read from the database per cursor fetch |
 | `QUERY_USE_CURSOR` | `true` | `false` streams every statement over the simple query protocol instead of a cursor (Query Service never uses cursors) |
 | `QUERY_STATEMENT_TIMEOUT` | `240` | Seconds a statement may run before it is stopped and reported as *timed out*. `0` turns it off. On plain PostgreSQL the statement is cancelled and the run continues with the next statement. Query Service ignores cancels, so there the connection is closed instead: the rest of the run is skipped, and the query may still finish on the server |
 | `QUERY_RUN_TIMEOUT` | `280` | Seconds a whole run (all statements of one request) may take. When it is reached the running statement is stopped the same way and the rest are skipped. `0` turns it off. Keep it below the host's function time limit (300 s on Vercel by default), so a run of several slow statements is stopped cleanly instead of being cut off |
-| `RATE_LIMIT_REDIS_URL`, `RATE_LIMIT_REDIS_TOKEN` | — | A Redis database reachable over the Upstash REST API, to share the rate-limit counters between all server instances (see [Security](#security)). The variables Upstash and Vercel's Redis integration set (`UPSTASH_REDIS_REST_URL` / `_TOKEN`, `KV_REST_API_URL` / `_TOKEN`) work too. Without one, counters are per instance |
+| `RATE_LIMIT_REDIS_URL`, `RATE_LIMIT_REDIS_TOKEN` | — | A Redis database reachable over the Upstash REST API, to share the rate-limit counters and the list of ended sessions between all server instances (see [Security](#security)). The variables Upstash and Vercel's Redis integration set (`UPSTASH_REDIS_REST_URL` / `_TOKEN`, `KV_REST_API_URL` / `_TOKEN`) work too. Without one, both are per instance |
 | `LOG_REQUESTS` | `true` | One JSON line per API request on stdout (Vercel: the function's logs): method, path, status, duration, error code, sandbox, and for query runs the host, statement / row counts and SQL error codes. Never SQL text, error messages, request bodies or credentials. `false` turns it off |
 | `DIRECT_ALLOWED_HOSTS` | `*.platform-query.adobe.io` | Comma-separated hosts Direct Connection may reach. `*.example.com` matches subdomains; `*` allows any host |
 | `DIRECT_ALLOWED_PORTS` | `80,5432` | Ports Direct Connection may use |
@@ -117,7 +118,7 @@ node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
 ```bash
 # terminal 1
 cd backend
-npm run dev        # auto-reloads (nodemon); or: npm start
+npm run dev        # restarts on file changes (node --watch); or: npm start
 
 # terminal 2
 cd frontend
@@ -393,11 +394,12 @@ A terminal-style panel at the bottom records every action with a millisecond tim
 | Page headers | Set by Vercel from `vercel.json`: a **Content-Security-Policy** that allows scripts, styles, fonts and requests from the app's own origin only (no inline scripts) and `frame-ancestors 'none'`, plus `X-Frame-Options: DENY`, so the app can't be framed by another site (clickjacking); `X-Content-Type-Options: nosniff`, a `Referrer-Policy` and a `Permissions-Policy`. API answers also carry `nosniff`, no-framing and `Cache-Control: no-store`. `npm run preview` serves the build with the same headers. |
 | Spreadsheet formulas in exports | **Download CSV** prefixes text starting with `=`, `+`, `-` or `@` with `'`, so query data can't run as a formula when the file is opened in Excel (CSV injection). Plain numbers such as `-5` are left as they are. |
 | TLS | Connections to Query Service verify its certificate; other hosts only with `PG_TLS_VERIFY=all`. |
-| Expiry and tampering | Sessions expire after 1 hour (checked inside the encrypted payload as well as by the cookie). Modified or expired cookies are rejected. **Forget** clears the cookie immediately. |
+| Expiry and tampering | Sessions expire after 1 hour (checked inside the encrypted payload as well as by the cookie). Modified or expired cookies are rejected. |
+| Ending a session | Each session cookie carries a random session id. **Forget**, Direct **Disconnect** and signing in again clear the cookie *and* list its id as ended until it would have expired, so a copy of the cookie taken elsewhere stops working too. With the shared Redis store (`RATE_LIMIT_REDIS_URL` / `_TOKEN`) the list holds across every server instance; without it, each instance keeps its own. If the store can't be reached, sessions are let through and the error is logged. |
 | Browser storage | `localStorage` holds only non-sensitive state: the theme, query tabs (names + SQL), query history (SQL text, time, duration, row count, status) and Direct Connection profiles (host, port, database, user). Never query results, passwords, session data or tokens. |
-| Server state | None — sessions are stateless, which suits serverless hosting. Rotating `SESSION_SECRET` signs everyone out. |
+| Server state | No credentials or session data — the cookies carry them, which suits serverless hosting. The server keeps only the ids of sessions that were ended early, and the rate-limit counters. Rotating `SESSION_SECRET` signs everyone out. |
 | Access tokens | Never stored. A fresh IMS token is requested per backend call and lives only in memory for that request. |
-| Direct-mode password | In the form while you type it, then only in the encrypted `aep_direct` cookie (8 hours, cleared on **Disconnect**); never in browser storage. |
+| Direct-mode password | In the form while you type it, then only in the encrypted `aep_direct` cookie (8 hours, ended on **Disconnect**); never in browser storage. |
 
 ---
 
@@ -406,14 +408,16 @@ A terminal-style panel at the bottom records every action with a millisecond tim
 ```bash
 cd backend && npm test      # API tests, ~15 s
 cd frontend && npm test     # SQL formatting, statement splitting, cell values / export
+cd frontend && npm run build && npm run test:e2e   # browser test, ~30 s
 ```
 
 No credentials or network access to Adobe are needed:
 
 - **`backend/test/`** loads `server.js` with Adobe's APIs replaced by a fake `axios` and talks to it over HTTP. `direct.test.js` runs against a small fake PostgreSQL server (`test/helpers/fake-postgres.js`) that speaks the wire protocol over TLS, so the real `pg` client, streaming, Cancel and the statement timeout are exercised end to end. Its certificate is generated with `openssl` when the tests start (on Windows the copy that ships with Git for Windows is used); without `openssl` those tests are skipped. `policy.test.js` resolves two public host names, so it needs DNS. `ratelimit.test.js` runs the shared rate-limit store against a fake Upstash REST server, and `runtimeout.test.js` checks `QUERY_RUN_TIMEOUT`.
 - **`frontend/test/`** tests the pure modules with Node's built-in runner.
+- **`frontend/e2e/run.mjs`** is the browser test. It serves the production build with `vite preview` (so the production security headers apply) and drives it in headless Chrome or Edge (`puppeteer-core`; the browser is found at `CHROME_PATH` or the usual install paths). The backend runs with Adobe's APIs faked and the fake PostgreSQL server behind both modes (`backend/test/helpers/e2e-server.js`), so the backend's packages must be installed too. It checks the headers and Content-Security-Policy, AEP upload / Load Sandboxes / Connect, Format and a query run, both connections surviving a reload, Forget and Disconnect ending the session (a copied cookie is refused), Connect right after Disconnect on a slow network, and that the app refuses to load in another site's frame.
 
-**CI.** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the backend tests and the frontend lint, tests and build on every push to `master` and on pull requests. Vercel deploys independently of it, so a red build still deploys — check the Actions tab after pushing.
+**CI.** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the backend lint and tests, the frontend lint, tests and build, and the browser test on every push to `master` and on pull requests. To keep a commit that fails CI from going live, turn on Vercel's Deployment Checks (see [Deploying](#deploying-to-vercel)).
 
 ---
 ## Deploying to Vercel
@@ -423,7 +427,7 @@ The root `vercel.json` defines two services on one domain:
 | Service | Root | Runs as |
 |---------|------|---------|
 | `frontend` | `frontend/` | Vite build, served as a static SPA |
-| `backend` | `backend/` | Express app (`server.js`) as a Node serverless function |
+| `backend` | `backend/` | Express app (`server.js`) as a Node serverless function (maximum duration 300 s, the default with Fluid Compute; see `QUERY_RUN_TIMEOUT`) |
 
 Requests to `/api/*` are routed to the backend; everything else to the frontend.
 
@@ -432,6 +436,7 @@ Requests to `/api/*` are routed to the backend; everything else to the frontend.
 1. Import `bkrishanu/aepQueryBuilder` at [vercel.com/new](https://vercel.com/new). Vercel picks up `vercel.json`.
 2. **Set `SESSION_SECRET`** (Project → Settings → Environment Variables, Production) to 32+ random characters. **Without it the deployed backend refuses to create sessions and config upload fails** with *"Server misconfigured: SESSION_SECRET … must be set"*.
 3. Deploy. Every push to `master` redeploys automatically.
+4. **Make production wait for CI:** Project → Settings → Deployment Checks → add the GitHub checks *Backend lint and tests*, *Frontend lint, tests and build* and *Browser test*. Vercel still builds every push, but promotes it to production only once those checks pass.
 
 > Environment variable changes only apply to **new** deployments — redeploy after adding or changing `SESSION_SECRET`.
 >
@@ -471,12 +476,12 @@ Without a valid cookie these return `401 { "code": "SESSION_REQUIRED" }`.
 | `POST` | `/api/query/direct` | `queries` (array) or `query` — credentials come from the cookie | NDJSON stream — see [Query results](#query-results). Without a valid cookie: `401 { "code": "DIRECT_SESSION_REQUIRED" }` |
 | `GET` | `/api/connect/direct` | — | The connection in the `aep_direct` cookie, `{ host, port, dbName, user, expiresAt }` (never the password), or `401 DIRECT_SESSION_REQUIRED`. Used to restore the connection after a reload |
 | `DELETE` | `/api/connect/direct` | — | Clears the `aep_direct` cookie (`204`) |
-| `GET` | `/api/config` | — | `{ defaultPort, limits: { maxRows, pageSize, batchSize, statementTimeoutMs, runTimeoutMs }, rateLimitStore }` — `rateLimitStore` is `shared` when the Redis store is configured, else `memory` |
+| `GET` | `/api/config` | — | `{ defaultPort, limits: { maxRows, maxRunRows, pageSize, batchSize, statementTimeoutMs, runTimeoutMs }, rateLimitStore }` — `rateLimitStore` is `shared` when the Redis store is configured, else `memory` |
 | `POST` | `/api/query/cancel` | `token` (from `started`), `statement`, `startedAt` (from `statement`) | Postgres CancelRequest, plus a Query Service API cancel in AEP mode; `{ sent, api }` |
 
 ### Query results
 
-Statements run one after another on a single connection, which is always closed afterwards (success, error or cancel). Rows are read `QUERY_CURSOR_BATCH_SIZE` at a time — through a cursor (`pg-cursor`) on PostgreSQL, and as a streamed simple query on Query Service (`*.adobe.io`), which mishandles cursor fetches — and written to the response as they arrive, so the backend holds one batch, never the whole result. Each result set stops at `QUERY_MAX_ROWS`; the browser keeps those rows and pages through them without re-running the query. The response is newline-delimited JSON:
+Statements run one after another on a single connection, which is always closed afterwards (success, error or cancel). Rows are read `QUERY_CURSOR_BATCH_SIZE` at a time — through a cursor (`pg-cursor`) on PostgreSQL, and as a streamed simple query on Query Service (`*.adobe.io`), which mishandles cursor fetches — and written to the response as they arrive, so the backend holds one batch, never the whole result. Each result set stops at `QUERY_MAX_ROWS`, and a run at `QUERY_MAX_RUN_ROWS` rows in all; the browser keeps those rows and pages through them without re-running the query. The response is newline-delimited JSON:
 
 ```js
 { type: 'started', cancelToken, limits }  // connected; token is null without SESSION_SECRET
@@ -491,7 +496,8 @@ Rows are arrays rather than objects so columns that share a name (`SELECT w._id,
 
 ```js
 { statement, index, status: 'success' | 'error' | 'cancelled' | 'skipped', columns, rowCount, command, duration,
-  truncated?,                                       // true when QUERY_MAX_ROWS cut the result short
+  truncated?,                                       // true when QUERY_MAX_ROWS (or QUERY_MAX_RUN_ROWS) cut the result short
+  runLimit?,                                        // true when it was the run's total, QUERY_MAX_RUN_ROWS
   timedOut?,                                        // true when QUERY_STATEMENT_TIMEOUT stopped it (status 'error', code 57014, httpStatus 504)
   error?, code?, position?, hint?, httpStatus? }    // error fields only when status !== 'success'
 ```
@@ -555,17 +561,18 @@ aepQueryBuilder/
 │   │   ├── api.js               Shared API client + session-expiry signal
 │   │   └── index.css            Tailwind entry, theme tokens + dark palette, scrollbars, animations
 │   ├── test/                    Unit tests (node --test)
+│   ├── e2e/run.mjs              Browser test (headless Chrome / Edge against the production build)
 │   ├── public/                  Logo, favicons, theme-init.js (theme before first paint)
 │   └── vite.config.js           Vite + Tailwind + /api dev proxy; libraries split into cacheable chunks
 ├── backend/
 │   ├── server.js                Entry point: middleware, /api/config, mounts the routes, listens
 │   ├── routes/                  session.js · aep.js (sandboxes, connect, query) · cancel.js · direct.js · explorer.js
-│   ├── lib/                     env · middleware (request log, headers, rate limits) · rateLimitStore (shared counters) · session (sealed cookies) · aep (IMS,
+│   ├── lib/                     env · middleware (request log, headers, rate limits) · redis (shared store) · rateLimitStore ·
+│   │                            revocation (ended sessions) · session (sealed cookies) · aep (IMS,
 │   │                            headers, errors) · pg (connections, execution, timeout) · directPolicy · queryRun (NDJSON)
-│   ├── test/                    API tests with fake Adobe APIs and a fake PostgreSQL server
-│   ├── .env.example             Settings template (SESSION_SECRET, limits, Direct policy, …)
-│   └── vercel.json              Backend function config
-├── .github/workflows/ci.yml     CI: backend lint / tests, frontend lint / tests / build
+│   ├── test/                    API tests with fake Adobe APIs and a fake PostgreSQL server; helpers/e2e-server.js for the browser test
+│   └── .env.example             Settings template (SESSION_SECRET, limits, Direct policy, …)
+├── .github/workflows/ci.yml     CI: backend lint / tests, frontend lint / tests / build, browser test
 ├── docs/                        Requirement specs and change notes
 ├── vercel.json                  Frontend + backend services and /api rewrite
 └── README.md
@@ -587,6 +594,7 @@ aepQueryBuilder/
 | [FIX_SET_3.md](docs/FIX_SET_3.md) | JSON cell rendering and viewer, TSV copy quoting, isExecuting() ref, shared default port, SQL error codes and editor highlighting |
 | [FIX_SET_4.md](docs/FIX_SET_4.md) | Export, query history, persistent / renamable tabs, result-grid exploration, Explain, connection profiles, themes, session countdown |
 | [IMPROVEMENTS.md](docs/IMPROVEMENTS.md) | Codebase review: bugs, security, performance and feature ideas, with the current status of each and what's left |
+| [OPEN_ITEMS.md](docs/OPEN_ITEMS.md) | Open items from the latest review: what was resolved, checks due after the next deploy, a Vercel setting to switch on, and trade-offs |
 
 ---
 

@@ -279,3 +279,26 @@ test('sign out clears the cookie', async () => {
   assert.equal(api.cookies.aep_session, undefined)
   assert.equal((await api.request('GET', '/session')).status, 401)
 })
+
+test('after sign out, a copy of the cookie is refused too', async () => {
+  await signIn()
+  const copy = new api.constructor(api.base)
+  copy.cookies.aep_session = api.cookies.aep_session
+  assert.equal((await copy.request('GET', '/session')).status, 200)
+  assert.equal((await api.request('DELETE', '/session')).status, 204)
+  const r = await copy.request('POST', '/sandboxes', {})
+  assert.equal(r.status, 401)
+  assert.equal(r.data.code, 'SESSION_REQUIRED')
+  assert.equal((await copy.request('GET', '/session')).status, 401)
+})
+
+test('signing in again ends the session it replaces', async () => {
+  await signIn()
+  const old = api.cookies.aep_session
+  await signIn()
+  assert.notEqual(api.cookies.aep_session, old)
+  const copy = new api.constructor(api.base)
+  copy.cookies.aep_session = old
+  assert.equal((await copy.request('GET', '/session')).status, 401)
+  assert.equal((await api.request('GET', '/session')).status, 200)
+})
