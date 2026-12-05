@@ -3,7 +3,7 @@ import {
   SlidersHorizontal, Upload, ShieldCheck, Layers, Plug, Unplug, ChevronDown,
   SquareTerminal, Plus, X, Play, Square, Eraser, History, ListTree, TextAlignStart,
 } from 'lucide-react'
-import api, { SESSION_EXPIRED, getServerConfig, notifySessionExpired, isSessionError } from './api.js'
+import api, { SESSION_EXPIRED, DIRECT_SESSION_EXPIRED, getServerConfig, notifySessionExpired, isSessionError } from './api.js'
 import QueryPane, { ErrorPanel } from './QueryPane.jsx'
 import DatasetExplorer from './DatasetExplorer.jsx'
 import Btn, { IconBtn } from './Button.jsx'
@@ -382,6 +382,17 @@ export default function App() {
     return () => window.removeEventListener(SESSION_EXPIRED, onExpired)
   }, [connMode, addLog])
 
+  // ── Direct Connection cookie expired (reported by a query) ───────────────
+  useEffect(() => {
+    const onExpired = () => {
+      if (connMode !== 'direct') return
+      setConnStatus('idle')
+      addLog('warn', 'Direct connection expired — click Connect to reconnect.')
+    }
+    window.addEventListener(DIRECT_SESSION_EXPIRED, onExpired)
+    return () => window.removeEventListener(DIRECT_SESSION_EXPIRED, onExpired)
+  }, [connMode, addLog])
+
   // ── load sandboxes ───────────────────────────────────────────────────────
   const handleLoadSandboxes = async () => {
     if (!session) { addLog('error', 'Upload a config file first.'); return }
@@ -493,6 +504,7 @@ export default function App() {
   const handleDisconnect = () => {
     cancelAllQueries()
     setConnStatus('idle')
+    if (connMode === 'direct') api.delete('/connect/direct').catch(() => { /* cookie may already be gone */ })
     const label = connMode === 'direct'
       ? `${directHost}/${directDb}`
       : `sandbox "${selectedSandbox}"`
@@ -521,8 +533,10 @@ export default function App() {
 
   // ── execute query (delegates to active pane ref) ─────────────────────────
   // endpoint + payload for the current connection
+  // Direct credentials travel only once, to /connect/direct, which keeps them in
+  // an HttpOnly cookie; the host is sent just so the pane knows it's Query Service.
   const queryTarget = () => (connMode === 'direct'
-    ? { endpoint: '/query/direct', payload: { host: directHost, port: directPort, dbName: directDb, user: directUser, password: directPwd } }
+    ? { endpoint: '/query/direct', payload: { host: directHost } }
     : { endpoint: '/query', payload: { SANDBOX_NAME: selectedSandbox } })
 
   // the active pane's handle when it can start a request, else null (and says why)

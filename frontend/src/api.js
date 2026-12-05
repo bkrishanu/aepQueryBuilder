@@ -11,12 +11,22 @@ export const notifySessionExpired = () => window.dispatchEvent(new Event(SESSION
 
 export const isSessionError = (status, body) => status === 401 && body?.code === 'SESSION_REQUIRED'
 
+// The Direct Connection credentials live in their own HttpOnly cookie, set by
+// POST /connect/direct. When it has expired a query gets DIRECT_SESSION_REQUIRED
+// and DIRECT_SESSION_EXPIRED is broadcast so the app shows it as disconnected.
+export const DIRECT_SESSION_EXPIRED = 'aep:direct-session-expired'
+
+export const isDirectSessionError = (status, body) => status === 401 && body?.code === 'DIRECT_SESSION_REQUIRED'
+
+export const notifyDirectSessionExpired = () => window.dispatchEvent(new Event(DIRECT_SESSION_EXPIRED))
+
 const api = axios.create({ baseURL: '/api', withCredentials: true })
 
 api.interceptors.response.use(undefined, (err) => {
   // GET /session is the "is there a session?" probe — a 401 there is expected
   const probe = err.config?.method === 'get' && err.config?.url === '/session'
   if (!probe && isSessionError(err.response?.status, err.response?.data)) notifySessionExpired()
+  if (isDirectSessionError(err.response?.status, err.response?.data)) notifyDirectSessionExpired()
   return Promise.reject(err)
 })
 

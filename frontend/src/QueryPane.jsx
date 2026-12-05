@@ -1,5 +1,5 @@
 import { useState, useRef, useMemo, useCallback, useEffect, forwardRef, useImperativeHandle } from 'react'
-import api, { isSessionError, notifySessionExpired } from './api.js'
+import api, { isSessionError, notifySessionExpired, isDirectSessionError, notifyDirectSessionExpired } from './api.js'
 import {
   LoaderCircle, Copy, Check, Table2, CircleCheck, CircleAlert, OctagonX, Square,
   ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, TriangleAlert, X, LocateFixed,
@@ -64,6 +64,7 @@ async function streamQuery(endpoint, body, signal, onMessage) {
   if (!res.ok) {
     const data = await res.json().catch(() => ({}))
     if (isSessionError(res.status, data)) notifySessionExpired()
+    if (isDirectSessionError(res.status, data)) notifyDirectSessionExpired()
     throw new Error(data.error || `HTTP ${res.status}`)
   }
   const reader = res.body.getReader()

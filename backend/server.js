@@ -1,16 +1,38 @@
 require('dotenv').config({ quiet: true })
 const crypto = require('crypto')
+const dns = require('dns')
 const net = require('net')
 const tls = require('tls')
 const express = require('express')
-const cors = require('cors')
+const { rateLimit } = require('express-rate-limit')
 const axios = require('axios')
 const { Client, Query } = require('pg')
 const Cursor = require('pg-cursor')
 
 const app = express()
-app.use(cors())
+// The UI and the API share one origin (Vite proxy locally, Vercel rewrites in
+// production), so no CORS headers are sent: browsers won't let scripts on other
+// sites read API responses, or send the JSON requests the API expects.
+// One proxy hop (Vercel's edge, or the Vite dev proxy) sits in front, so
+// req.ip is the browser's address, which the rate limits key on.
+app.set('trust proxy', 1)
 app.use(express.json())
+
+// ─── rate limits ─────────────────────────────────────────────────────────────
+// Routes that check credentials are limited per IP, so they can't be used to
+// try stolen API keys or guess database passwords at speed. Counters live in
+// memory: per process locally, per warm function instance on Vercel. Each route
+// gets its own counter (20 attempts per 15 minutes per IP).
+const credentialCheckLimit = () => rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  handler: (req, res, next, options) => res.status(options.statusCode).json({
+    error: 'Too many attempts from this address — wait a few minutes and try again.',
+    code: 'RATE_LIMITED',
+  }),
+})
 
 // ─── credential session ──────────────────────────────────────────────────────
 // The uploaded config (API_KEY, CLIENT_SECRET, …) is never stored in the browser.
@@ -108,7 +130,7 @@ function requireSession(req, res, next) {
  * Verifies the credentials against Adobe IMS, then sets the encrypted session
  * cookie. Only non-secret details are returned: { IMS_ORG, expiresAt }.
  */
-app.post('/api/session', async (req, res) => {
+app.post('/api/session', credentialCheckLimit(), async (req, res) => {
   if (!SESSION_KEY) return sessionMisconfigured(res)
   const cfg = req.body || {}
   const missing = CRED_FIELDS.filter(f => typeof cfg[f] !== 'string' || !cfg[f].trim() || cfg[f].length > 4096)
@@ -193,6 +215,69 @@ const envInt = (name, fallback) => {
 const DEFAULT_PG_PORT = envInt('PG_DEFAULT_PORT', 80)
 const resolvePort = (port) => parseInt(port, 10) || DEFAULT_PG_PORT
 
+const envList = (name, fallback) => (process.env[name] ?? fallback).split(',').map(s => s.trim()).filter(Boolean)
+const envFlag = (name) => /^(1|true|yes|on)$/i.test(process.env[name] || '')
+
+// ─── Direct Connection target policy ─────────────────────────────────────────
+// Direct Connection takes a host from the browser, so without limits the server
+// could be pointed at anything it can reach (internal services, cloud metadata,
+// port scans). Only hosts matching DIRECT_ALLOWED_HOSTS are accepted ("*.x.com"
+// matches subdomains, "*" anything), only on DIRECT_ALLOWED_PORTS, and never one
+// that resolves to a private, loopback or link-local address unless
+// DIRECT_ALLOW_PRIVATE=true (e.g. a local Postgres in development).
+const DIRECT_ALLOWED_HOSTS = envList('DIRECT_ALLOWED_HOSTS', '*.platform-query.adobe.io').map(h => h.toLowerCase())
+const DIRECT_ALLOWED_PORTS = new Set(envList('DIRECT_ALLOWED_PORTS', '80,5432').map(p => parseInt(p, 10)).filter(Number.isInteger))
+const DIRECT_ALLOW_PRIVATE = envFlag('DIRECT_ALLOW_PRIVATE')
+
+const PRIVATE_RANGES = new net.BlockList()
+for (const [addr, bits] of [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+  ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 4], ['240.0.0.0', 4],
+]) PRIVATE_RANGES.addSubnet(addr, bits, 'ipv4')
+for (const [addr, bits] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]]) PRIVATE_RANGES.addSubnet(addr, bits, 'ipv6')
+
+function isPrivateAddress(address) {
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address) // IPv4-mapped IPv6
+  if (mapped) return PRIVATE_RANGES.check(mapped[1], 'ipv4')
+  return PRIVATE_RANGES.check(address, net.isIPv6(address) ? 'ipv6' : 'ipv4')
+}
+
+const hostAllowed = (host) => DIRECT_ALLOWED_HOSTS.some(p =>
+  p === '*' || (p.startsWith('*.') ? host.endsWith(p.slice(1)) && host.length > p.length - 1 : host === p))
+
+class TargetNotAllowedError extends Error {
+  constructor(message) { super(message); this.status = 403 }
+}
+
+/** Throws TargetNotAllowedError unless host:port may be reached by Direct Connection. */
+async function assertDirectTarget(host, port) {
+  const h = String(host || '').trim().toLowerCase().replace(/\.$/, '')
+  if (!/^[a-z0-9.-]+$|^[0-9a-f:]+$/.test(h)) throw new TargetNotAllowedError('Invalid host name.')
+  if (!hostAllowed(h)) {
+    throw new TargetNotAllowedError(`Direct Connection is limited to ${DIRECT_ALLOWED_HOSTS.join(', ')} — "${h}" is not allowed.`)
+  }
+  const p = resolvePort(port)
+  if (!DIRECT_ALLOWED_PORTS.has(p)) {
+    throw new TargetNotAllowedError(`Port ${p} is not allowed — use ${[...DIRECT_ALLOWED_PORTS].join(' or ')}.`)
+  }
+  if (DIRECT_ALLOW_PRIVATE) return
+  let addresses
+  try {
+    addresses = await dns.promises.lookup(h, { all: true, verbatim: true })
+  } catch {
+    throw new TargetNotAllowedError(`Could not resolve host "${h}".`)
+  }
+  if (addresses.some(a => isPrivateAddress(a.address))) {
+    throw new TargetNotAllowedError(`"${h}" resolves to a private or local address, which Direct Connection can't reach.`)
+  }
+}
+
+// Query Service presents a publicly trusted certificate, so its connections are
+// verified; other hosts (only reachable when an admin allows them) often use a
+// self-signed one, so they are verified only with PG_TLS_VERIFY=all.
+const PG_TLS_VERIFY_ALL = /^all$/i.test(process.env.PG_TLS_VERIFY || '')
+const verifyTls = (host) => PG_TLS_VERIFY_ALL || isQueryServiceHost(host)
+
 // Result limits. Rows are read through a cursor CURSOR_BATCH_SIZE at a time and
 // streamed straight to the browser, so the server never holds more than one
 // batch; at most MAX_ROWS rows are returned per result set. PAGE_SIZE is how
@@ -249,7 +334,7 @@ function sendCancelRequest({ host, port }, processID, secretKey) {
     sock.once('connect', () => sock.write(sslRequest))
     sock.once('data', (b) => {
       if (b[0] !== 0x53) { sent = true; return sock.end(packet) } // 'N' → no SSL, send in plaintext
-      const tlsSock = tls.connect({ socket: sock, servername: net.isIP(host) ? undefined : host, rejectUnauthorized: false })
+      const tlsSock = tls.connect({ socket: sock, servername: net.isIP(host) ? undefined : host, rejectUnauthorized: verifyTls(host) })
       tlsSock.on('error', finish)
       tlsSock.once('secureConnect', () => tlsSock.end(packet, () => { sent = true }))
     })
@@ -268,7 +353,7 @@ async function withPgClient({ host, port, database, user, password }, fn, signal
     database,
     user,
     password: password || '',
-    ssl: { rejectUnauthorized: false },
+    ssl: { rejectUnauthorized: verifyTls(host) },
     connectionTimeoutMillis: PG_CONNECT_TIMEOUT_MS,
   })
   // An idle socket error must not surface as an unhandled 'error' event and
@@ -672,7 +757,7 @@ async function executeQueryRequest(res, statements, signal, getPgConfig, cancelC
         type: 'error',
         // a refused connection is an AggregateError (one per address tried) with an empty message
         error: err.response?.data?.title || err.response?.data?.message || err.message || err.errors?.[0]?.message || err.code || String(err),
-        httpStatus: err.response?.status || errorHttpStatus(err),
+        httpStatus: err.response?.status || err.status || errorHttpStatus(err),
       })
     }
   }
@@ -778,12 +863,15 @@ function firstSentence(msg) {
  */
 app.post('/api/connect', requireSession, async (req, res) => {
   const { API_KEY, CLIENT_SECRET, SCOPES, IMS_ORG, SANDBOX_NAME } = req.body
+  if (typeof SANDBOX_NAME !== 'string' || !SANDBOX_NAME.trim()) {
+    return res.status(400).json({ error: 'SANDBOX_NAME is required.' })
+  }
   try {
     const token = await getAccessToken({ API_KEY, CLIENT_SECRET, SCOPES })
 
     // 1. Retrieve sandbox details
     await axios.get(
-      `https://platform.adobe.io/data/foundation/sandbox-management/sandboxes/${SANDBOX_NAME}`,
+      `https://platform.adobe.io/data/foundation/sandbox-management/sandboxes/${encodeURIComponent(SANDBOX_NAME)}`,
       {
         headers: {
           Accept: 'application/json',
@@ -952,39 +1040,85 @@ app.post('/api/query/cancel', async (req, res) => {
   res.json({ sent, api })
 })
 
+// ─── Direct Connection session ───────────────────────────────────────────────
+// Like the AEP session: the Postgres credentials are posted once, to
+// /api/connect/direct, and come back sealed in an HttpOnly cookie. Queries read
+// them from that cookie, so the password isn't sent with every request and the
+// direct query route can't be used without first connecting through the policy.
+const DIRECT_COOKIE = 'aep_direct'
+const DIRECT_AAD    = Buffer.from('aep_direct_v1')
+const DIRECT_TTL_MS = 8 * 60 * 60 * 1000 // expiring Query Service passwords last about a day
+const DIRECT_FIELDS = { host: 255, port: 5, dbName: 255, user: 255, password: 2500 } // max lengths
+const MAX_COOKIE_VALUE = 3800 // browsers drop cookies over ~4 KB without a word
+
+function requireDirectSession(req, res, next) {
+  if (!SESSION_KEY) return sessionMisconfigured(res)
+  const token = readCookie(req, DIRECT_COOKIE)
+  const session = token ? unseal(token, DIRECT_AAD) : null
+  if (!session) {
+    return res.status(401).json({ error: 'Direct connection expired or missing — click Connect again.', code: 'DIRECT_SESSION_REQUIRED' })
+  }
+  req.direct = session.c
+  next()
+}
+
 /**
  * POST /api/connect/direct
  * Body: { host, port, dbName, user, password }
- * Verifies a direct Postgres connection without any AEP API calls.
- * Returns: { host, port, dbName, user }
+ * Checks the target against the Direct Connection policy, verifies the Postgres
+ * connection (no AEP API calls) and seals the credentials into the direct cookie.
+ * Returns: { host, port, dbName, user, expiresAt }
  */
-app.post('/api/connect/direct', async (req, res) => {
-  const { host, port, dbName, user, password } = req.body
-  if (!host || !dbName || !user) {
+app.post('/api/connect/direct', credentialCheckLimit(), async (req, res) => {
+  if (!SESSION_KEY) return sessionMisconfigured(res)
+  const body = req.body || {}
+  const c = {}
+  for (const [field, max] of Object.entries(DIRECT_FIELDS)) {
+    const v = body[field] == null ? '' : body[field]
+    if (typeof v !== 'string' || v.length > max) return res.status(400).json({ error: `Invalid ${field}.` })
+    c[field] = field === 'password' ? v : v.trim()
+  }
+  if (!c.host || !c.dbName || !c.user) {
     return res.status(400).json({ error: 'host, dbName and user are required.' })
   }
   try {
-    await withPgClient({ host, port, database: dbName, user, password }, () => {})
-    res.json({ host, port, dbName, user })
+    await assertDirectTarget(c.host, c.port)
+    await withPgClient({ host: c.host, port: c.port, database: c.dbName, user: c.user, password: c.password }, () => {})
   } catch (err) {
-    res.status(500).json({ error: err.message })
+    return res.status(err.status || 500).json({ error: err.message || err.errors?.[0]?.message || err.code || String(err) })
   }
+  const exp = Date.now() + DIRECT_TTL_MS
+  const token = seal({ c, exp }, DIRECT_AAD)
+  if (token.length > MAX_COOKIE_VALUE) {
+    return res.status(400).json({ error: 'These credentials are too long to keep in a browser cookie.' })
+  }
+  res.cookie(DIRECT_COOKIE, token, { ...cookieOptions(req), maxAge: DIRECT_TTL_MS })
+  res.json({ host: c.host, port: c.port, dbName: c.dbName, user: c.user, expiresAt: exp })
+})
+
+/** DELETE /api/connect/direct → forgets the Direct Connection credentials. */
+app.delete('/api/connect/direct', (req, res) => {
+  res.clearCookie(DIRECT_COOKIE, cookieOptions(req))
+  res.status(204).end()
 })
 
 /**
  * POST /api/query/direct
- * Body: { host, port, dbName, user, password, queries: [sql, …] } (or a single `query` string)
- * Executes statements using raw Postgres credentials — no AEP API calls.
+ * Body: { queries: [sql, …] } (or a single `query` string) — the Postgres
+ * credentials come from the direct cookie; any sent in the body are ignored.
  * Streams the same NDJSON messages as /api/query.
  */
-app.post('/api/query/direct', async (req, res) => {
-  const { host, port, dbName, user, password } = req.body
+app.post('/api/query/direct', requireDirectSession, async (req, res) => {
+  const { host, port, dbName, user, password } = req.direct
   const statements = statementsFromBody(req.body)
   if (!statements) return res.status(400).json({ error: 'Query cannot be empty.' })
   if (statements.length > MAX_STATEMENTS) return res.status(400).json({ error: `At most ${MAX_STATEMENTS} statements can run at once.` })
 
   const signal = clientAbortSignal(res)
-  await executeQueryRequest(res, statements, signal, async () => ({ host, port, database: dbName, user, password }))
+  await executeQueryRequest(res, statements, signal, async () => {
+    await assertDirectTarget(host, port) // the policy may have tightened since Connect
+    return { host, port, database: dbName, user, password }
+  })
 })
 
 // ─── dataset explorer helpers ────────────────────────────────────────────────

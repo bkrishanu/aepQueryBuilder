@@ -102,6 +102,10 @@ node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
 | `QUERY_PAGE_SIZE` | `100` | Rows per page in the results grid |
 | `QUERY_CURSOR_BATCH_SIZE` | `500` | Rows read from the database per cursor fetch |
 | `QUERY_USE_CURSOR` | `true` | `false` streams every statement over the simple query protocol instead of a cursor (Query Service never uses cursors) |
+| `DIRECT_ALLOWED_HOSTS` | `*.platform-query.adobe.io` | Comma-separated hosts Direct Connection may reach. `*.example.com` matches subdomains; `*` allows any host |
+| `DIRECT_ALLOWED_PORTS` | `80,5432` | Ports Direct Connection may use |
+| `DIRECT_ALLOW_PRIVATE` | `false` | `true` lets Direct Connection reach private / loopback addresses (e.g. `localhost` Postgres in development). Never set it on a public deployment |
+| `PG_TLS_VERIFY` | — | `all` verifies the server certificate for every host; by default only Query Service hosts (`*.adobe.io`) are verified, since other servers often use self-signed certificates |
 
 ### 3. Run
 
@@ -158,7 +162,9 @@ The credential session lasts **1 hour** and survives page refreshes. The header 
 
 ### Mode 2 — Direct Connection
 
-Connect straight to any Postgres-compatible endpoint (including the AEP Query Service host) without AEP APIs.
+Connect straight to the AEP Query Service host with Postgres credentials (for example the ones under **Queries → Credentials** in AEP), without AEP APIs.
+
+**Allowed hosts.** So the public site can't be used to reach other servers, Direct Connection only accepts hosts matching `DIRECT_ALLOWED_HOSTS` (default `*.platform-query.adobe.io`) on `DIRECT_ALLOWED_PORTS` (default `80,5432`), and never a host that resolves to a private, loopback or link-local address. Other hosts are refused with *"Direct Connection is limited to …"*. To query your own PostgreSQL server (for example locally), set these in `backend/.env` — see [Getting started](#2-optional-set-a-session-key).
 
 | Field | Example | Notes |
 |-------|---------|-------|
@@ -166,9 +172,9 @@ Connect straight to any Postgres-compatible endpoint (including the AEP Query Se
 | Port | `80` | Blank uses the backend default (`PG_DEFAULT_PORT`, 80) |
 | Database | `prod:all` | Required |
 | User | `ABC123@AdobeOrg` | Required |
-| Password | `••••••` | Never persisted — re-enter each session |
+| Password | `••••••` | Sent once, at **Connect**; the backend keeps it in an encrypted HttpOnly cookie for 8 hours (until **Disconnect**). Never in browser storage |
 
-Host, port, database and user are remembered in `sessionStorage` for the tab's lifetime. SSL is always used. The Dataset Explorer is only available in AEP API mode.
+Host, port, database and user are remembered in `sessionStorage` for the tab's lifetime. SSL is always used; certificates are verified for Query Service hosts. The Dataset Explorer is only available in AEP API mode.
 
 **Saved profiles** — the *Saved Profile* row above the fields keeps reusable connections in `localStorage`:
 
@@ -373,12 +379,16 @@ A terminal-style panel at the bottom records every action with a millisecond tim
 | Concern | How it's handled |
 |---------|------------------|
 | Config secrets in the browser | The config is posted once to `POST /api/session`, verified with Adobe IMS, encrypted with **AES-256-GCM** and returned as the `aep_session` cookie: **HttpOnly** (page scripts can't read it), **SameSite=Strict** (not sent cross-site), **Secure** over HTTPS, scoped to `/api`. Nothing is written to `sessionStorage` / `localStorage`; config left there by older versions is deleted on load. |
-| Secrets in requests | Credentials are never sent in request bodies. AEP routes decrypt them from the cookie on the server and ignore any credential fields a client sends. |
+| Secrets in requests | Credentials are sent once (config upload, or Direct **Connect**) and never again. AEP routes decrypt them from `aep_session`, Direct queries from `aep_direct` (same encryption and cookie flags), and ignore any credential fields a client sends. |
+| Direct Connection targets | Only hosts in `DIRECT_ALLOWED_HOSTS` (default `*.platform-query.adobe.io`) on `DIRECT_ALLOWED_PORTS`, and never one resolving to a private, loopback or link-local address — so the backend can't be used to reach internal services or scan ports. Checked at Connect and again for every query. |
+| Brute force | `POST /api/session` and `POST /api/connect/direct` allow 20 attempts per 15 minutes per IP (`429` after that). Counters are in memory, so on Vercel they are per function instance. |
+| Cross-site requests | No CORS headers are sent, so other sites' scripts can't call the API or read its responses; cookies are `SameSite=Strict`. |
+| TLS | Connections to Query Service verify its certificate; other hosts only with `PG_TLS_VERIFY=all`. |
 | Expiry and tampering | Sessions expire after 1 hour (checked inside the encrypted payload as well as by the cookie). Modified or expired cookies are rejected. **Forget** clears the cookie immediately. |
 | Browser storage | `localStorage` holds only non-sensitive state: the theme, query tabs (names + SQL), query history (SQL text, time, duration, row count, status) and Direct Connection profiles (host, port, database, user). Never query results, passwords, session data or tokens. |
 | Server state | None — sessions are stateless, which suits serverless hosting. Rotating `SESSION_SECRET` signs everyone out. |
 | Access tokens | Never stored. A fresh IMS token is requested per backend call and lives only in memory for that request. |
-| Direct-mode password | Kept in memory only; never written to browser storage. |
+| Direct-mode password | In the form while you type it, then only in the encrypted `aep_direct` cookie (8 hours, cleared on **Disconnect**); never in browser storage. |
 
 ---
 
@@ -433,8 +443,9 @@ Without a valid cookie these return `401 { "code": "SESSION_REQUIRED" }`.
 
 | Method | Endpoint | Body | Result |
 |--------|----------|------|--------|
-| `POST` | `/api/connect/direct` | `host`, `port`, `dbName`, `user`, `password` | Verifies connectivity |
-| `POST` | `/api/query/direct` | same + `queries` (array) or `query` | NDJSON stream — see [Query results](#query-results) |
+| `POST` | `/api/connect/direct` | `host`, `port`, `dbName`, `user`, `password` | Checks the host against the policy, verifies connectivity, sets the `aep_direct` cookie; `{ host, port, dbName, user, expiresAt }`. `403` for a host that isn't allowed |
+| `POST` | `/api/query/direct` | `queries` (array) or `query` — credentials come from the cookie | NDJSON stream — see [Query results](#query-results). Without a valid cookie: `401 { "code": "DIRECT_SESSION_REQUIRED" }` |
+| `DELETE` | `/api/connect/direct` | — | Clears the `aep_direct` cookie (`204`) |
 | `GET` | `/api/config` | — | `{ defaultPort, limits: { maxRows, pageSize, batchSize } }` |
 | `POST` | `/api/query/cancel` | `token` (from `started`), `statement`, `startedAt` (from `statement`) | Postgres CancelRequest, plus a Query Service API cancel in AEP mode; `{ sent, api }` |
 
@@ -514,7 +525,6 @@ aepQueryBuilder/
 │   ├── server.js                Express app — every API route
 │   ├── .env.example             SESSION_SECRET template
 │   └── vercel.json              Backend function config
-├── api/                         Legacy standalone serverless functions (not routed by vercel.json)
 ├── docs/                        Requirement specs and change notes
 ├── vercel.json                  Frontend + backend services and /api rewrite
 └── README.md
@@ -550,6 +560,10 @@ aepQueryBuilder/
 | *Credential session expired* | Sessions last 1 hour (use **Renew session** in the 10-minute warning to extend), and a backend restart without `SESSION_SECRET` ends them — upload the config again |
 | *Connection failed* (AEP) | Confirm the sandbox is active and the credential has Query Service access |
 | *Connection failed* (Direct) | Check host, port, database, user and password |
+| *Direct Connection is limited to …* | The host isn't in `DIRECT_ALLOWED_HOSTS`, or the port isn't in `DIRECT_ALLOWED_PORTS` — see [Mode 2](#mode-2--direct-connection) |
+| *… resolves to a private or local address* | The host name points at an internal address (a mistyped Query Service tenant resolves to `127.0.0.2`) — check the tenant in the host |
+| *Direct connection expired or missing* | The 8-hour Direct session ended — click **Connect** again |
+| *Too many attempts from this address* | Rate limit on config upload / Direct Connect — wait 15 minutes |
 | Dataset Explorer is empty | It needs AEP API mode; check the console for Catalog errors and the credential's Catalog access |
 | Merge policy shows a warning icon / raw ID | The merge policy lookup failed (hover for details); refresh to retry — the credential needs Profile access |
 | Query returns no rows | Table names are case-sensitive — copy them from the Dataset Explorer |
