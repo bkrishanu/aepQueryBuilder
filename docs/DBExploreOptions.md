@@ -59,31 +59,31 @@ const result = await client.query(query)
 
 ### 2.2 Direct Connection mode
 
+> **Updated 2026-12-06.** When this analysis was written, the direct routes took the password in every request body and could reach any host. Both have since been fixed (see §6), and this section describes the current flow.
+
 ```text
 Browser (form: host, port, dbName, user, password)
-   ──▶ POST /api/connect/direct { host, port, dbName, user, password }   pg connect + end
-   ──▶ POST /api/query/direct   { host, port, dbName, user, password, query }
+   ──▶ POST /api/connect/direct { host, port, dbName, user, password }
+          host/port policy check → pg connect + end → sealed aep_direct cookie (8 h)
+   ──▶ POST /api/query/direct   { queries }          credentials read from the cookie
+   ──▶ DELETE /api/connect/direct                     Disconnect clears the cookie
 ```
 
-No IMS, no REST APIs, no session cookie. The user pastes the values shown under **Queries → Credentials** in the AEP UI (or uses non-expiring Query Service credentials). The backend opens Postgres directly:
+No IMS and no REST APIs. The user pastes the values shown under **Queries → Credentials** in the AEP UI (or uses non-expiring Query Service credentials). The credentials are posted once and sealed in the `aep_direct` cookie, the same AES-256-GCM, HttpOnly, SameSite=Strict mechanism as the AEP session. `requireDirectSession` reads them back for each query, and credentials in the request body are ignored. The backend opens Postgres directly ([backend/server.js](../backend/server.js)):
 
 ```js
-// POST /api/query/direct
-const client = new Client({
-  host, port: parseInt(port, 10) || 5432, database: dbName, user,
-  password: password || '', ssl: { rejectUnauthorized: false },
-})
-await client.connect()
-const result = await client.query(query)
+// POST /api/query/direct (requireDirectSession → req.direct)
+await assertDirectTarget(host, port)   // DIRECT_ALLOWED_HOSTS / _PORTS, no private addresses
+await withPgClient({ host, port, database: dbName, user, password }, client => runStatements(…))
+// withPgClient: ssl: { rejectUnauthorized: verifyTls(host) } — verified for *.adobe.io
 ```
 
-On the frontend ([frontend/src/App.jsx](../frontend/src/App.jsx)), the password stays in React state and is sent with **every** query request:
+On the frontend ([frontend/src/App.jsx](../frontend/src/App.jsx)), the password stays in the form and is sent only at **Connect**. Queries send just the host, which the pane uses to recognise Query Service:
 
 ```js
-const endpoint = connMode === 'direct' ? '/query/direct' : '/query'
-const payload  = connMode === 'direct'
-  ? { host: directHost, port: directPort, dbName: directDb, user: directUser, password: directPwd }
-  : { SANDBOX_NAME: selectedSandbox }
+const queryTarget = () => (connMode === 'direct'
+  ? { endpoint: '/query/direct', payload: { host: directHost } }
+  : { endpoint: '/query', payload: { SANDBOX_NAME: selectedSandbox } })
 ```
 
 ### 2.3 Side-by-side
@@ -91,13 +91,13 @@ const payload  = connMode === 'direct'
 | Aspect | AEP API mode | Direct Connection |
 |---|---|---|
 | User supplies | `API_KEY`, `CLIENT_SECRET`, `SCOPES`, `IMS_ORG` (config file) + sandbox pick | `host`, `port`, `dbName`, `user`, `password` |
-| Where secrets live | Sealed HttpOnly cookie, never in JS | React state; sent in every request body |
+| Where secrets live | Sealed HttpOnly cookie (`aep_session`), never in JS | Sent once at Connect, then a sealed HttpOnly cookie (`aep_direct`); the form keeps the typed password |
 | Postgres password | Fresh token from `connection_parameters` per request | Whatever the user typed (expiring token ≈ 24h, or non-expiring credential) |
 | Sandbox | Chosen from Sandbox API list | Implicit in `dbName` (e.g. `prod:all`) |
 | IMS org | From config | Implicit in `user` (e.g. `ABC123@AdobeOrg`) |
 | Query execution | Postgres wire protocol | Postgres wire protocol (identical) |
 | Can call Catalog / Schema Registry / Merge Policy APIs | **Yes** | **No** (no client id, no OAuth token) |
-| Route protection | `requireSession` | None |
+| Route protection | `requireSession` | `requireDirectSession`, plus the host/port policy on every request |
 
 ---
 
@@ -231,8 +231,8 @@ Ship the SQL-only explorer. If an API session cookie also exists, switch the sam
 
 ## 6. Changes needed regardless of option
 
-1. **Secure the direct credentials before multiplying their use.** An explorer adds many requests per session. Today each one would carry the Postgres password in the body, and `/api/connect/direct` / `/api/query/direct` have no session guard. Extend the existing sealed-cookie mechanism (`seal` / `requireSession`) to direct credentials: post them once to a `/api/session/direct`, and have the direct routes read them from the cookie.
-2. **Restrict the target host.** The direct routes connect to any host the caller supplies, so the backend can be used to probe arbitrary hosts (SSRF). Allow-list `*.platform-query.adobe.io` (and the port) before adding more direct endpoints.
+1. ✅ **Secure the direct credentials** (done 2026-12-06). `/api/connect/direct` seals them into the `aep_direct` cookie, and `/api/query/direct` reads them through `requireDirectSession`. New direct explorer routes should use the same guard rather than take credentials in the body.
+2. ✅ **Restrict the target host** (done 2026-12-06). `assertDirectTarget` allows only `DIRECT_ALLOWED_HOSTS` (default `*.platform-query.adobe.io`) on `DIRECT_ALLOWED_PORTS` (`80,5432`), and rejects hosts resolving to private or loopback addresses. This matters inside the allowed domain too, because an unknown tenant such as `x.platform-query.adobe.io` resolves to `127.0.0.2`. Call it from any new direct endpoint.
 3. **Reuse Postgres connections where possible.** Query Service connections are slow to establish. Consider running `SHOW TABLES` and multiple `LIMIT 0` probes on one connection per request, or a short-lived per-session pool on non-serverless hosts. On Vercel, keep it per request.
 4. **Factor the name-based classification** out of `toExplorerDataset` so both modes share the System / Segment Snapshot / Profile Snapshot rules.
 5. **Make `DatasetExplorer` source-agnostic.** Use the adapter/props for the endpoints and cache key, plus a flag for which groups are supported.

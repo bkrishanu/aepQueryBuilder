@@ -545,7 +545,7 @@ aepQueryBuilder/
 | [FIX_SET_2.md](docs/FIX_SET_2.md) | Duplicate column names, row limits and paged results streamed in batches |
 | [FIX_SET_3.md](docs/FIX_SET_3.md) | JSON cell rendering and viewer, TSV copy quoting, isExecuting() ref, shared default port, SQL error codes and editor highlighting |
 | [FIX_SET_4.md](docs/FIX_SET_4.md) | Export, query history, persistent / renamable tabs, result-grid exploration, Explain, connection profiles, themes, session countdown |
-| [IMPROVEMENTS.md](docs/IMPROVEMENTS.md) | Codebase review: bugs, security, performance and feature ideas |
+| [IMPROVEMENTS.md](docs/IMPROVEMENTS.md) | Codebase review: bugs, security, performance and feature ideas, with the current status of each and what's left |
 | [frontend-vite-template.md](docs/frontend-vite-template.md) | Original Vite + React template notes |
 
 ---

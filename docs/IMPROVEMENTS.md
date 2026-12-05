@@ -3,25 +3,49 @@
 A review of the AEP Query Editor as of commit `78ad50c` (2026-10-04), covering
 [backend/server.js](../backend/server.js), [frontend/src/](../frontend/src/) and the
 deployment config. Items are grouped by type and ordered by priority within each group.
-**Status (2026-10-06):** 1.1 and 1.3 are implemented (see [FIX_SET_1.md](FIX_SET_1.md)); everything else is still open.
+The sections below are the original review; the **Status** column in the summary is
+kept current. **Status (2026-12-06):** every bug, every security item and most features
+are done — what is left is listed in [§6](#6-whats-left).
 
 ## Summary
 
-| # | Item | Type | Effort | Priority |
-|---|------|------|--------|----------|
-| 1.1 | Postgres client leaks when a query fails — **done** | Bug | S | High |
-| 1.2 | Duplicate column names collapse in results | Bug | S | High |
-| 1.3 | Multi-statement input crashes the query route — **done** | Bug | S | High |
-| 1.4 | Unbounded result size; no statement timeout | Robustness | S | High |
-| 2.1 | Direct endpoints are an open proxy (SSRF) | Security | M | High |
-| 2.2 | Legacy `api/` functions accept secrets in the body | Security / cleanup | S | High |
-| 2.3 | `cors()` allows every origin | Security | S | Medium |
-| 2.4 | No rate limiting | Security | S | Medium |
-| 2.5 | `SANDBOX_NAME` not URL-encoded | Security | S | Low |
-| 3.1 | New IMS token + connection lookup on every query | Performance | M | Medium |
-| 3.2 | Results grid renders every row | Performance | M | Medium |
-| 4.x | Feature ideas (export, history, autocomplete, …) | Feature | S–L | See §4 |
-| 5.x | Tests, CI, code structure | Engineering | M | Medium |
+| # | Item | Type | Effort | Priority | Status |
+|---|------|------|--------|----------|--------|
+| 1.1 | Postgres client leaks when a query fails | Bug | S | High | ✅ Done ([FIX_SET_1](FIX_SET_1.md)) |
+| 1.2 | Duplicate column names collapse in results | Bug | S | High | ✅ Done ([FIX_SET_2](FIX_SET_2.md)) |
+| 1.3 | Multi-statement input crashes the query route | Bug | S | High | ✅ Done ([FIX_SET_1](FIX_SET_1.md)) |
+| 1.4 | Unbounded result size; no statement timeout | Robustness | S | High | ◐ Row cap (`QUERY_MAX_ROWS`) and Cancel done; **no statement timeout yet** |
+| 1.5 | Smaller issues (`[object Object]`, TSV, stale `isExecuting`, default port, SQL errors as 500) | Bug | S | Medium | ✅ Done ([FIX_SET_3](FIX_SET_3.md)) |
+| 2.1 | Direct endpoints are an open proxy (SSRF) | Security | M | High | ✅ Done — host/port allow-list plus private-address check |
+| 2.2 | Legacy `api/` functions accept secrets in the body | Security / cleanup | S | High | ✅ Done — `api/` deleted |
+| 2.3 | `cors()` allows every origin | Security | S | Medium | ✅ Done — removed |
+| 2.4 | No rate limiting | Security | S | Medium | ✅ Done — in memory, per instance on Vercel |
+| 2.5 | `SANDBOX_NAME` not URL-encoded | Security | S | Low | ✅ Done |
+| 2.6 | TLS verification disabled | Security | S | Medium | ✅ Done for Query Service hosts (`PG_TLS_VERIFY=all` for any host) |
+| 3.1 | New IMS token + connection lookup on every query | Performance | M | Medium | ✖ Not planned — [project.md](project.md) requires tokens never be stored |
+| 3.2 | Results grid renders every row | Performance | M | Medium | ✅ Superseded — results are paged (`QUERY_PAGE_SIZE`, 100 rows) |
+| 3.3 | Bundle size | Performance | S | Low | Open |
+| 4.1 | Export results (CSV / JSON) | Feature | S | — | ✅ Done ([FIX_SET_4](FIX_SET_4.md)) |
+| 4.2 | Query history | Feature | S | — | ✅ Done ([FIX_SET_4](FIX_SET_4.md)) |
+| 4.3 | Saved queries and snippets | Feature | M | — | Open |
+| 4.4 | Cancel a running query | Feature | M | — | ✅ Done ([FIX_SET_1](FIX_SET_1.md)) |
+| 4.5 | Schema-aware autocomplete | Feature | M | — | Open |
+| 4.6 | Dataset Explorer for Direct Connection | Feature | M–L | — | Open — analysis in [DBExploreOptions.md](DBExploreOptions.md) |
+| 4.7 | Persist editor panes | Feature | S | — | ✅ Done ([FIX_SET_4](FIX_SET_4.md)); up to 10 tabs |
+| 4.8 | Result grid usability | Feature | M | — | ✅ Done ([FIX_SET_4](FIX_SET_4.md)) |
+| 4.9 | Multiple result sets | Feature | S | — | ✅ Done ([FIX_SET_1](FIX_SET_1.md)) |
+| 4.10 | Explain plan | Feature | S | — | ✅ Done ([FIX_SET_4](FIX_SET_4.md)) |
+| 4.11 | Quick charts | Feature | M | — | Open |
+| 4.12 | Connection profiles | Feature | S | — | ✅ Done ([FIX_SET_4](FIX_SET_4.md)) |
+| 4.13 | Keyboard shortcuts and help | Feature | S | — | ◐ Ctrl+Enter (run) and Ctrl+Shift+F (format) done; run all, Ctrl+S, tab switching and a `?` overlay open |
+| 4.14 | Dark mode | Feature | S–M | — | ✅ Done ([FIX_SET_4](FIX_SET_4.md)) |
+| 4.15 | Session expiry warning | Feature | S | — | ✅ Done ([FIX_SET_4](FIX_SET_4.md)); session is now 1 hour |
+| 5.1 | Tests | Engineering | M | Medium | Open |
+| 5.2 | CI | Engineering | S | Medium | Open |
+| 5.3 | Split large files | Engineering | M | Medium | Open — `server.js` and `App.jsx` are ~1,300 lines each |
+| 5.4 | Error-message helper | Engineering | S | Low | ◐ `adobeErrorMessage` exists; older routes still repeat the pattern |
+| 5.5 | Structured logging | Engineering | S | Low | Open |
+| 5.6 | Housekeeping | Engineering | S | Low | ◐ `api/` removed; `favicon_old.*`, the Vite template doc, `backend/package.json` fields and a LICENSE are open |
 
 Effort: **S** ≈ under half a day, **M** ≈ 1–2 days, **L** ≈ several days.
 
@@ -280,9 +304,12 @@ help debug production issues.
 
 ---
 
-## 6. Suggested order
+## 6. What's left
 
-1. **Quick fixes (about 1 day):** §1.1, §1.2, §1.3, §1.5, §2.2, §2.3, §2.5, §5.4
-2. **Hardening (about 2 days):** §1.4 row cap and timeout, §2.1 host allow-list, §2.4 rate limits, §5.1 tests, §5.2 CI
-3. **High-value features:** §4.1 export, §4.2 history, §4.7 persist panes, §4.4 cancel, §3.1 token caching
-4. **Larger features:** §4.5 autocomplete, §4.6 Direct explorer, §4.8 grid usability, §3.2 virtualisation
+The original order (quick fixes → hardening → features) has been worked through. Remaining, in suggested order:
+
+1. **Hardening:** §1.4 statement timeout, §5.1 tests, §5.2 CI. Production deploys on every push to `master`, so tests in CI are the main safety net still missing.
+2. **Features:** §4.5 autocomplete, §4.3 saved queries and templates, the rest of §4.13 shortcuts, §4.11 charts, §4.6 Direct explorer (run the probes in [DBExploreOptions.md](DBExploreOptions.md) §4.2 first).
+3. **Engineering:** §5.3 split large files, §5.4 finish the error helper, §5.5 logging, §3.3 lazy loading, §5.6 housekeeping.
+
+Not in this review but also open: the dataset metadata columns in [SYSTEM_DATASET.md](SYSTEM_DATASET.md) §4 (dataset ID, schema name, batch count, dates, type, actions). The explorer is a tree showing name and row count, so these need a design decision first.

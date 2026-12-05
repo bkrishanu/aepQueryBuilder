@@ -70,8 +70,8 @@ curl --request POST \
   --url https://ims-na1.adobelogin.com/ims/token/v3 \
   --header 'Content-Type: application/x-www-form-urlencoded' \
   --data grant_type=client_credentials \
-  --data client_id=f953de0f39ad4ebd963391b73dc9fd40 \
-  --data client_secret=p8e-XNu4toz8DdE8ZcD8-mPq3haZZMcgRMWI \
+  --data client_id={{API_KEY}} \
+  --data client_secret={{CLIENT_SECRET}} \
   --data 'scope=AdobeID, openid, read_organizations, additional_info.projectedProductContext, additional_info.roles, adobeio_api, read_client_secret, manage_client_secrets, campaign_sdk, campaign_config_server_general, deliverability_service_general, session, user_management_sdk'
 ~~~
 
