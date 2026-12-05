@@ -4,8 +4,8 @@ A review of the AEP Query Editor as of commit `78ad50c` (2026-10-04), covering
 [backend/server.js](../backend/server.js), [frontend/src/](../frontend/src/) and the
 deployment config. Items are grouped by type and ordered by priority within each group.
 The sections below are the original review; the **Status** column in the summary is
-kept current. **Status (2026-12-06):** every bug, every security item and most features
-are done — what is left is listed in [§6](#6-whats-left).
+kept current. **Status (2026-12-06):** every bug and every security item is done, with
+tests and CI in place; the remaining features are not planned. What is left is listed in [§6](#6-whats-left).
 
 ## Summary
 
@@ -40,12 +40,12 @@ are done — what is left is listed in [§6](#6-whats-left).
 | 4.13 | Keyboard shortcuts and help | Feature | S | — | ◐ Ctrl+Enter (run) and Ctrl+Shift+F (format) done; the rest (run all, Ctrl+S, tab switching, `?` overlay) not planned |
 | 4.14 | Dark mode | Feature | S–M | — | ✅ Done ([FIX_SET_4](FIX_SET_4.md)) |
 | 4.15 | Session expiry warning | Feature | S | — | ✅ Done ([FIX_SET_4](FIX_SET_4.md)); session is now 1 hour |
-| 5.1 | Tests | Engineering | M | Medium | Open |
-| 5.2 | CI | Engineering | S | Medium | Open |
+| 5.1 | Tests | Engineering | M | Medium | ✅ Done — `npm test` in backend (fake Adobe + fake Postgres) and frontend |
+| 5.2 | CI | Engineering | S | Medium | ✅ Done — `.github/workflows/ci.yml` (tests, lint, build) |
 | 5.3 | Split large files | Engineering | M | Medium | Open — `server.js` and `App.jsx` are ~1,300 lines each |
 | 5.4 | Error-message helper | Engineering | S | Low | ◐ `adobeErrorMessage` exists; older routes still repeat the pattern |
 | 5.5 | Structured logging | Engineering | S | Low | Open |
-| 5.6 | Housekeeping | Engineering | S | Low | ◐ `api/` removed; `favicon_old.*`, the Vite template doc, `backend/package.json` fields and a LICENSE are open |
+| 5.6 | Housekeeping | Engineering | S | Low | ◐ `api/` removed; `backend/package.json` description added; `favicon_old.*`, the Vite template doc, `author` and a LICENSE are open |
 
 Effort: **S** ≈ under half a day, **M** ≈ 1–2 days, **L** ≈ several days.
 
@@ -307,10 +307,10 @@ help debug production issues.
 ## 6. What's left
 
 The original order (quick fixes → hardening → features) has been worked through, and §1.4's
-statement timeout is in (`QUERY_STATEMENT_TIMEOUT`). Remaining, in suggested order:
+statement timeout is in (`QUERY_STATEMENT_TIMEOUT`), and §5.1 tests and §5.2 CI are done
+(see the README's *Testing* section). Remaining:
 
-1. **Hardening:** §5.1 tests, §5.2 CI. Production deploys on every push to `master`, so tests in CI are the main safety net still missing.
-2. **Engineering:** §5.3 split large files, §5.4 finish the error helper, §5.5 logging, §3.3 lazy loading, §5.6 housekeeping.
+1. **Engineering:** §5.3 split large files, §5.4 finish the error helper, §5.5 logging, §3.3 lazy loading, §5.6 housekeeping.
 
 **Not planned (decided 2026-12-06):** the remaining features — §4.3 saved queries, §4.5 autocomplete,
 §4.6 Direct explorer, §4.11 charts, the rest of §4.13 shortcuts — and the dataset metadata columns in

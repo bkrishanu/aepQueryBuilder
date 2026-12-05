@@ -1,0 +1,169 @@
+// AEP mode: the credential session cookie, Load Sandboxes (including the
+// permission error) and Connect — with Adobe's APIs replaced by a fake axios,
+// so nothing leaves the machine.
+const { test, before, beforeEach } = require('node:test')
+const assert = require('node:assert/strict')
+const { startBackend, mockModule } = require('./helpers/backend')
+
+const CONFIG = {
+  API_KEY: 'test-client-id',
+  CLIENT_SECRET: 'test-client-secret',
+  SCOPES: 'openid, AdobeID',
+  IMS_ORG: 'TESTORG@AdobeOrg',
+}
+
+// ── fake Adobe ──
+const calls = []
+let routes
+const httpError = (status, data) => Object.assign(new Error(`Request failed with status code ${status}`), { response: { status, data } })
+function defaultRoutes() {
+  return {
+    token: (body) => body.get('client_secret') === 'wrong'
+      ? Promise.reject(httpError(400, { error: 'invalid_client', error_description: 'invalid client_secret parameter' }))
+      : Promise.resolve({ data: { access_token: 'fake-token' } }),
+    sandboxes: () => Promise.resolve({ data: { sandboxes: [{ name: 'prod', title: 'Production', type: 'production' }, { name: 'dev', title: 'Dev' }] } }),
+    sandbox: () => Promise.resolve({ data: { name: 'dev' } }),
+    connectionParameters: () => Promise.resolve({ data: { host: 'acme.platform-query.adobe.io', port: 80, dbName: 'dev:all', username: 'TESTORG@AdobeOrg', token: 'pg-token' } }),
+  }
+}
+const fakeAxios = {
+  post(url, body, opts) {
+    calls.push({ method: 'POST', url, headers: opts?.headers, body })
+    if (url.includes('/ims/token')) return routes.token(body)
+    return Promise.reject(new Error(`unexpected POST ${url}`))
+  },
+  get(url, opts) {
+    calls.push({ method: 'GET', url, headers: opts?.headers })
+    if (url.endsWith('/sandbox-management/sandboxes')) return routes.sandboxes()
+    if (url.includes('/sandbox-management/sandboxes/')) return routes.sandbox(url)
+    if (url.endsWith('/query/connection_parameters')) return routes.connectionParameters()
+    return Promise.reject(new Error(`unexpected GET ${url}`))
+  },
+  patch: (url) => Promise.reject(new Error(`unexpected PATCH ${url}`)),
+}
+
+let api
+before(async () => {
+  mockModule('axios', fakeAxios)
+  mockModule('pg', { Client: class { on() {} async connect() {} async end() {} }, Query: class {} })
+  api = await startBackend(4121)
+})
+beforeEach(() => { routes = defaultRoutes(); calls.length = 0 })
+
+async function signIn(client = api) {
+  const r = await client.request('POST', '/session', CONFIG)
+  assert.equal(r.status, 200, r.text)
+  return r
+}
+
+test('routes need a session', async () => {
+  for (const route of ['/sandboxes', '/connect', '/query']) {
+    const r = await new api.constructor(api.base).request('POST', route, {})
+    assert.equal(r.status, 401, route)
+    assert.equal(r.data.code, 'SESSION_REQUIRED')
+  }
+})
+
+test('an incomplete config is rejected without calling Adobe', async () => {
+  const r = await api.request('POST', '/session', { ...CONFIG, CLIENT_SECRET: '' })
+  assert.equal(r.status, 400)
+  assert.match(r.data.error, /CLIENT_SECRET/)
+  assert.equal(calls.length, 0)
+})
+
+test('credentials IMS rejects get 401 and no cookie', async () => {
+  const client = new api.constructor(api.base)
+  const r = await client.request('POST', '/session', { ...CONFIG, CLIENT_SECRET: 'wrong' })
+  assert.equal(r.status, 401)
+  assert.match(r.data.error, /invalid client_secret parameter/)
+  assert.equal(client.cookies.aep_session, undefined)
+})
+
+test('a session cookie is sealed and HttpOnly; only the org comes back', async () => {
+  const r = await signIn()
+  assert.deepEqual(Object.keys(r.data).sort(), ['IMS_ORG', 'expiresAt'])
+  const cookie = r.setCookies.find(c => c.startsWith('aep_session='))
+  assert.match(cookie, /HttpOnly/i)
+  assert.match(cookie, /SameSite=Strict/i)
+  for (const secret of [CONFIG.CLIENT_SECRET, CONFIG.API_KEY]) {
+    assert.ok(!cookie.includes(secret) && !r.text.includes(secret))
+  }
+  // scopes are normalised (no spaces after commas) before going to IMS
+  assert.equal(calls.find(c => c.url.includes('/ims/token')).body.get('scope'), 'openid,AdobeID')
+  const s = await api.request('GET', '/session')
+  assert.equal(s.data.IMS_ORG, CONFIG.IMS_ORG)
+})
+
+test('Load Sandboxes returns the list and the tenant', async () => {
+  await signIn()
+  const r = await api.request('POST', '/sandboxes', {})
+  assert.equal(r.status, 200, r.text)
+  assert.deepEqual(r.data.sandboxes, [{ name: 'prod', title: 'Production' }, { name: 'dev', title: 'Dev' }])
+  assert.equal(r.data.tenant, 'acme')
+  const list = calls.find(c => c.url.endsWith('/sandboxes'))
+  assert.equal(list.headers['x-api-key'], CONFIG.API_KEY)
+  assert.equal(list.headers['x-gw-ims-org-id'], CONFIG.IMS_ORG)
+})
+
+test('client-sent credentials are replaced by the session ones', async () => {
+  await signIn()
+  await api.request('POST', '/sandboxes', { API_KEY: 'injected', IMS_ORG: 'OTHER@AdobeOrg' })
+  const list = calls.find(c => c.url.endsWith('/sandboxes'))
+  assert.equal(list.headers['x-api-key'], CONFIG.API_KEY)
+  assert.equal(list.headers['x-gw-ims-org-id'], CONFIG.IMS_ORG)
+})
+
+test('a credential without sandbox permission gets SANDBOX_PERMISSION', async () => {
+  await signIn()
+  routes.sandboxes = () => Promise.reject(httpError(403, {
+    title: 'The user does not have READ permission to access the sandbox. Contact your administrator to gain access.',
+  }))
+  const r = await api.request('POST', '/sandboxes', {})
+  assert.equal(r.status, 403)
+  assert.equal(r.data.code, 'SANDBOX_PERMISSION')
+  assert.equal(r.data.error, 'This API credential is not allowed to list sandboxes\n[Adobe returned 403: The user does not have READ permission to access the sandbox]')
+  assert.match(r.data.hint, /View Sandboxes/)
+})
+
+test("Adobe's 401 on sandboxes is not passed through as a session expiry", async () => {
+  await signIn()
+  routes.sandboxes = () => Promise.reject(httpError(401, { message: 'Oauth token is not valid' }))
+  const r = await api.request('POST', '/sandboxes', {})
+  assert.equal(r.status, 403)
+  assert.equal(r.data.code, 'SANDBOX_PERMISSION')
+})
+
+test('sandboxes still load when the tenant lookup fails', async () => {
+  await signIn()
+  routes.connectionParameters = () => Promise.reject(httpError(403, { title: 'No Query Service access' }))
+  const r = await api.request('POST', '/sandboxes', {})
+  assert.equal(r.status, 200)
+  assert.equal(r.data.sandboxes.length, 2)
+  assert.equal(r.data.tenant, '')
+  assert.match(r.data.tenantError, /no Query Service access in the prod sandbox/)
+})
+
+test('other Adobe failures return 502', async () => {
+  await signIn()
+  routes.sandboxes = () => Promise.reject(httpError(500, { title: 'Internal error' }))
+  const r = await api.request('POST', '/sandboxes', {})
+  assert.equal(r.status, 502)
+  assert.equal(r.data.error, 'Internal error')
+})
+
+test('Connect URL-encodes the sandbox name and returns the connection details', async () => {
+  await signIn()
+  const r = await api.request('POST', '/connect', { SANDBOX_NAME: 'dev/../x' })
+  assert.equal(r.status, 200, r.text)
+  assert.ok(calls.some(c => c.url.endsWith('/sandboxes/dev%2F..%2Fx')))
+  assert.deepEqual(r.data, { host: 'acme.platform-query.adobe.io', port: 80, dbName: 'dev:all', username: 'TESTORG@AdobeOrg' })
+  assert.equal(await api.request('POST', '/connect', {}).then(x => x.status), 400)
+})
+
+test('sign out clears the cookie', async () => {
+  await signIn()
+  const r = await api.request('DELETE', '/session')
+  assert.equal(r.status, 204)
+  assert.equal(api.cookies.aep_session, undefined)
+  assert.equal((await api.request('GET', '/session')).status, 401)
+})

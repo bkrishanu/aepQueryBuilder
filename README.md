@@ -19,6 +19,7 @@ Connect with AEP API credentials or raw database parameters, browse every datase
 - [Themes](#themes)
 - [Console log](#console-log)
 - [Security](#security)
+- [Testing](#testing)
 - [Deploying to Vercel](#deploying-to-vercel)
 - [API reference](#api-reference)
 - [Project structure](#project-structure)
@@ -393,6 +394,21 @@ A terminal-style panel at the bottom records every action with a millisecond tim
 
 ---
 
+## Testing
+
+```bash
+cd backend && npm test      # API tests, ~15 s
+cd frontend && npm test     # SQL formatting, statement splitting, cell values / export
+```
+
+No credentials or network access to Adobe are needed:
+
+- **`backend/test/`** loads `server.js` with Adobe's APIs replaced by a fake `axios` and talks to it over HTTP. `direct.test.js` runs against a small fake PostgreSQL server (`test/helpers/fake-postgres.js`) that speaks the wire protocol over TLS, so the real `pg` client, streaming, Cancel and the statement timeout are exercised end to end. Its certificate is generated with `openssl` when the tests start (on Windows the copy that ships with Git for Windows is used); without `openssl` those tests are skipped. `policy.test.js` resolves two public host names, so it needs DNS.
+- **`frontend/test/`** tests the pure modules with Node's built-in runner.
+
+**CI.** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the backend tests and the frontend lint, tests and build on every push to `master` and on pull requests. Vercel deploys independently of it, so a red build still deploys — check the Actions tab after pushing.
+
+---
 ## Deploying to Vercel
 
 The root `vercel.json` defines two services on one domain:
@@ -521,12 +537,15 @@ aepQueryBuilder/
 │   │   ├── Button.jsx           Shared button and icon-button (tooltip) components
 │   │   ├── api.js               Shared API client + session-expiry signal
 │   │   └── index.css            Tailwind entry, theme tokens + dark palette, scrollbars, animations
+│   ├── test/                    Unit tests (node --test)
 │   ├── public/                  Logo and favicons
 │   └── vite.config.js           Vite + Tailwind + /api dev proxy
 ├── backend/
 │   ├── server.js                Express app — every API route
+│   ├── test/                    API tests with fake Adobe APIs and a fake PostgreSQL server
 │   ├── .env.example             SESSION_SECRET template
 │   └── vercel.json              Backend function config
+├── .github/workflows/ci.yml     CI: backend tests, frontend lint / tests / build
 ├── docs/                        Requirement specs and change notes
 ├── vercel.json                  Frontend + backend services and /api rewrite
 └── README.md

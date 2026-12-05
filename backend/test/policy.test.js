@@ -1,0 +1,88 @@
+// Direct Connection target policy, TLS verification, CORS and rate limits —
+// with a fake pg driver, so no connection is ever made. Runs with the default
+// policy plus two public hosts used as allowed targets (needs DNS).
+const { test, before } = require('node:test')
+const assert = require('node:assert/strict')
+const { startBackend, mockModule } = require('./helpers/backend')
+
+const connects = []
+class FakeClient {
+  constructor(cfg) { this.cfg = cfg; this.processID = 1; this.secretKey = 2 }
+  on() {}
+  async connect() { connects.push({ host: this.cfg.host, port: this.cfg.port, tlsVerify: this.cfg.ssl?.rejectUnauthorized }) }
+  async end() {}
+}
+
+let api
+let connectAttempts = 0
+const connectDirect = (host, port = '5432') => {
+  connectAttempts++
+  return api.request('POST', '/connect/direct', { host, port, dbName: 'db', user: 'u', password: 'p' })
+}
+
+before(async () => {
+  mockModule('pg', { Client: FakeClient, Query: class {} })
+  api = await startBackend(4123, {
+    // the default (*.platform-query.adobe.io) plus two public hosts to connect "successfully"
+    DIRECT_ALLOWED_HOSTS: '*.platform-query.adobe.io,platform.adobe.io,example.com',
+    // explicit, so a developer's backend/.env can't change them
+    DIRECT_ALLOW_PRIVATE: 'false',
+    DIRECT_ALLOWED_PORTS: '80,5432',
+  })
+})
+
+for (const [name, host, port] of [
+  ['a host not on the allow-list', 'not-allowed.example.org', '5432'],
+  ['localhost', 'localhost', '5432'],
+  ['the cloud metadata address', '169.254.169.254', '80'],
+  ['a look-alike domain', 'evil.platform-query.adobe.io.attacker.example', '80'],
+  ['a port not on the allow-list', 'example.com', '22'],
+]) {
+  test(`blocks ${name}`, async () => {
+    const before = connects.length
+    const r = await connectDirect(host, port)
+    assert.equal(r.status, 403, r.text)
+    assert.equal(connects.length, before, 'the driver was never called')
+  })
+}
+
+test('blocks an unknown Query Service tenant (resolves to a loopback address)', async () => {
+  const before = connects.length
+  const r = await connectDirect('no-such-tenant-zq7x.platform-query.adobe.io', '80')
+  assert.notEqual(r.status, 200, r.text) // 403 when DNS answers 127.0.0.2; an error when offline
+  assert.equal(connects.length, before)
+})
+
+test('an allowed host reaches the driver; TLS is verified for adobe.io only', async () => {
+  let r = await connectDirect('example.com', '5432')
+  assert.equal(r.status, 200, r.text)
+  assert.equal(connects.at(-1).tlsVerify, false)
+  r = await connectDirect('platform.adobe.io', '80')
+  assert.equal(r.status, 200, r.text)
+  assert.equal(connects.at(-1).tlsVerify, true)
+})
+
+test('no CORS headers are sent to other origins', async () => {
+  const res = await fetch(`${api.base}/session`, {
+    method: 'OPTIONS',
+    headers: { Origin: 'https://evil.example', 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type' },
+  })
+  assert.equal(res.headers.get('access-control-allow-origin'), null)
+})
+
+test('connect/direct is rate limited at 20 attempts per window', async () => {
+  let r
+  while (connectAttempts < 20) {
+    r = await connectDirect('not-allowed.example.org')
+    assert.notEqual(r.status, 429, `limited after only ${connectAttempts} attempts`)
+  }
+  r = await connectDirect('not-allowed.example.org')
+  assert.equal(r.status, 429)
+  assert.equal(r.data.code, 'RATE_LIMITED')
+})
+
+test('session upload has its own limit; other routes are not limited', async () => {
+  for (let i = 0; i < 20; i++) assert.equal((await api.request('POST', '/session', {})).status, 400)
+  assert.equal((await api.request('POST', '/session', {})).status, 429)
+  assert.equal((await api.request('GET', '/config')).status, 200)
+})
