@@ -225,7 +225,7 @@ Segment Snapshot                datasets named "Segmentdefinition-Snapshot*"
 
 | What | Source |
 |------|--------|
-| Which datasets appear | `classification.managedBy = "CUSTOMER"`; `managedBy = "SYSTEM"` whose name starts with `Profile-Snapshot`; any dataset whose name starts with `Segmentdefinition-Snapshot` (case-insensitive, shown only under *Segment Snapshot*); and non-customer datasets whose name matches the `SYSTEM_DATASET_NAMES` list in `backend/server.js` (AJO datasets, *Journeys*, *Journey Step Events*). All other system datasets are hidden. |
+| Which datasets appear | `classification.managedBy = "CUSTOMER"`; `managedBy = "SYSTEM"` whose name starts with `Profile-Snapshot`; any dataset whose name starts with `Segmentdefinition-Snapshot` (case-insensitive, shown only under *Segment Snapshot*); and non-customer datasets whose name matches the `SYSTEM_DATASET_NAMES` list in `backend/routes/explorer.js` (AJO datasets, *Journeys*, *Journey Step Events*). All other system datasets are hidden. |
 | Dataset name | `tags["adobe/pqs/table"]` (the name you query) |
 | Record count | `extensions.adobe_lakeHouse.metrics.rowCount`, formatted `1,234,567` |
 | Profile Enabled | `tags.unifiedProfile[0] = "enabled:true"` |
@@ -516,7 +516,16 @@ Once the database stops the statement it comes back as `cancelled` and the rest 
 aepQueryBuilder/
 ├── frontend/
 │   ├── src/
-│   │   ├── App.jsx              Layout, configuration card, connection flow, tabs (persisted), console
+│   │   ├── App.jsx              Page layout and connection state: wires the card, forms, workspace and console
+│   │   ├── ConnectionCard.jsx   Configuration card: connection summary, AEP / Direct switch, collapsible body
+│   │   ├── AepConnectionForm.jsx    Config upload, org / tenant, Load Sandboxes, sandbox picker, Connect
+│   │   ├── DirectConnectionForm.jsx Profiles, connect-string paste, Postgres fields, Connect
+│   │   ├── connectString.js     psql / libpq / postgres:// connect-string parser
+│   │   ├── useQueryTabs.js      Query tabs: add / close / rename, keyboard navigation, persistence
+│   │   ├── QueryTabs.jsx        The tab strip
+│   │   ├── ConsolePanel.jsx     Console log
+│   │   ├── ui.jsx               Small shared pieces: Logo, Label, ReadonlyField, StatusPill, CardTitle
+│   │   ├── tokens.js            Shared Tailwind class tokens (C), input and label styles
 │   │   ├── DatasetExplorer.jsx  Virtualized dataset / schema / merge-policy tree
 │   │   ├── QueryPane.jsx        Editor + results for one query tab, cell viewer, Explain dialog
 │   │   ├── ResultGrid.jsx       Results table, filter popover, column picker, filter chips
@@ -542,11 +551,14 @@ aepQueryBuilder/
 │   ├── public/                  Logo and favicons
 │   └── vite.config.js           Vite + Tailwind + /api dev proxy; libraries split into cacheable chunks
 ├── backend/
-│   ├── server.js                Express app — every API route
+│   ├── server.js                Entry point: middleware, /api/config, mounts the routes, listens
+│   ├── routes/                  session.js · aep.js (sandboxes, connect, query) · cancel.js · direct.js · explorer.js
+│   ├── lib/                     env · middleware (request log, rate limits) · session (sealed cookies) · aep (IMS,
+│   │                            headers, errors) · pg (connections, execution, timeout) · directPolicy · queryRun (NDJSON)
 │   ├── test/                    API tests with fake Adobe APIs and a fake PostgreSQL server
 │   ├── .env.example             SESSION_SECRET template
 │   └── vercel.json              Backend function config
-├── .github/workflows/ci.yml     CI: backend tests, frontend lint / tests / build
+├── .github/workflows/ci.yml     CI: backend lint / tests, frontend lint / tests / build
 ├── docs/                        Requirement specs and change notes
 ├── vercel.json                  Frontend + backend services and /api rewrite
 └── README.md

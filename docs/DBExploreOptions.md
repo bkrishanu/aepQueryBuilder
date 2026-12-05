@@ -28,7 +28,7 @@ Browser ──▶ POST /api/datasets { SANDBOX_NAME }          (Catalog REST, st
 Browser ──▶ POST /api/schema   { SANDBOX_NAME, schemaId } (Schema Registry REST)
 ```
 
-The credentials (`API_KEY`, `CLIENT_SECRET`, `SCOPES`, `IMS_ORG`) live only in an AES-256-GCM sealed cookie. `requireSession` injects them into each request ([backend/server.js](../backend/server.js)):
+The credentials (`API_KEY`, `CLIENT_SECRET`, `SCOPES`, `IMS_ORG`) live only in an AES-256-GCM sealed cookie. `requireSession` injects them into each request ([backend/lib/session.js](../backend/lib/session.js)):
 
 ```js
 function requireSession(req, res, next) {
@@ -69,7 +69,7 @@ Browser (form: host, port, dbName, user, password)
    ──▶ DELETE /api/connect/direct                     Disconnect clears the cookie
 ```
 
-No IMS and no REST APIs. The user pastes the values shown under **Queries → Credentials** in the AEP UI (or uses non-expiring Query Service credentials). The credentials are posted once and sealed in the `aep_direct` cookie, the same AES-256-GCM, HttpOnly, SameSite=Strict mechanism as the AEP session. `requireDirectSession` reads them back for each query, and credentials in the request body are ignored. The backend opens Postgres directly ([backend/server.js](../backend/server.js)):
+No IMS and no REST APIs. The user pastes the values shown under **Queries → Credentials** in the AEP UI (or uses non-expiring Query Service credentials). The credentials are posted once and sealed in the `aep_direct` cookie, the same AES-256-GCM, HttpOnly, SameSite=Strict mechanism as the AEP session. `requireDirectSession` reads them back for each query, and credentials in the request body are ignored. The backend opens Postgres directly ([backend/routes/direct.js](../backend/routes/direct.js), [backend/lib/pg.js](../backend/lib/pg.js)):
 
 ```js
 // POST /api/query/direct (requireDirectSession → req.direct)

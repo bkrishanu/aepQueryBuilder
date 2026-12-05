@@ -4,8 +4,9 @@ A review of the AEP Query Editor as of commit `78ad50c` (2026-10-04), covering
 [backend/server.js](../backend/server.js), [frontend/src/](../frontend/src/) and the
 deployment config. Items are grouped by type and ordered by priority within each group.
 The sections below are the original review; the **Status** column in the summary is
-kept current. **Status (2026-12-06):** every bug and every security item is done, with
-tests and CI in place; the remaining features are not planned. What is left is listed in [§6](#6-whats-left).
+kept current. **Status (2026-12-06):** every bug, security and engineering item is done, with
+tests and CI in place; the remaining features are not planned. See [§6](#6-whats-left).
+`backend/server.js` has since been split into `backend/lib/` and `backend/routes/`.
 
 ## Summary
 
@@ -42,7 +43,7 @@ tests and CI in place; the remaining features are not planned. What is left is l
 | 4.15 | Session expiry warning | Feature | S | — | ✅ Done ([FIX_SET_4](FIX_SET_4.md)); session is now 1 hour |
 | 5.1 | Tests | Engineering | M | Medium | ✅ Done — `npm test` in backend (fake Adobe + fake Postgres) and frontend |
 | 5.2 | CI | Engineering | S | Medium | ✅ Done — `.github/workflows/ci.yml` (tests, lint, build) |
-| 5.3 | Split large files | Engineering | M | Medium | Open — `server.js` and `App.jsx` are ~1,300 lines each |
+| 5.3 | Split large files | Engineering | M | Medium | ✅ Done — backend into `lib/` + `routes/` (server.js ~50 lines), `App.jsx` ~650 lines with the card, forms, tabs and console as components; one shared `tokens.js` |
 | 5.4 | Error-message helper | Engineering | S | Low | ✅ Done — every route uses `adobeErrorMessage` |
 | 5.5 | Structured logging | Engineering | S | Low | ✅ Done — one JSON line per request (`LOG_REQUESTS`) |
 | 5.6 | Housekeeping | Engineering | S | Low | ✅ Done — unused files removed, package fields filled in, MIT LICENSE added |
@@ -308,11 +309,12 @@ help debug production issues.
 
 The original order (quick fixes → hardening → features) has been worked through, and §1.4's
 statement timeout is in (`QUERY_STATEMENT_TIMEOUT`), §5.1 tests and §5.2 CI are done
-(see the README's *Testing* section), and so are §3.3, §5.4, §5.5 and §5.6. Remaining:
+(see the README's *Testing* section), and so are §3.3, §5.3, §5.4, §5.5 and §5.6.
+Nothing from this review is left open.
 
-1. **Engineering:** §5.3 split large files — `server.js` (~1,500 lines) into routes / lib
-   modules, `App.jsx` (~1,300 lines) into connection, console and tab components, and the
-   duplicated `C` style-token object into one shared module.
+Possible follow-ups, not yet scheduled: UI tests for the React components (the split
+was checked with a server render compared before / after and a scripted click-through,
+neither of which is in CI yet), and CI as a required check before Vercel deploys.
 
 **Not planned (decided 2026-12-06):** the remaining features — §4.3 saved queries, §4.5 autocomplete,
 §4.6 Direct explorer, §4.11 charts, the rest of §4.13 shortcuts — and the dataset metadata columns in

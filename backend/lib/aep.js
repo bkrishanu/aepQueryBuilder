@@ -1,0 +1,59 @@
+// Adobe Experience Platform API helpers.
+const axios = require('axios')
+
+/**
+ * Fetch an OAuth access_token from Adobe IMS.
+ * The token is intentionally NOT cached — a fresh token is obtained per-request
+ * so it is never stored in any persistent layer.
+ */
+async function getAccessToken({ API_KEY, CLIENT_SECRET, SCOPES }) {
+  // Adobe IMS rejects scopes that contain spaces after commas — normalize them
+  const normalizedScopes = SCOPES.split(',').map(s => s.trim()).join(',')
+
+  const params = new URLSearchParams()
+  params.append('grant_type', 'client_credentials')
+  params.append('client_id', API_KEY)
+  params.append('client_secret', CLIENT_SECRET)
+  params.append('scope', normalizedScopes)
+
+  const res = await axios.post(
+    'https://ims-na1.adobelogin.com/ims/token/v3',
+    params,
+    { headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }
+  )
+  return res.data.access_token
+}
+
+/** Extract tenant from a host string like foo.platform-query.adobe.io → foo */
+function tenantFromHost(host) {
+  if (!host) return ''
+  return host.split('.')[0]
+}
+
+function aepHeaders({ token, API_KEY, IMS_ORG, SANDBOX_NAME }) {
+  return {
+    Authorization: `Bearer ${token}`,
+    'x-api-key': API_KEY,
+    'x-gw-ims-org-id': IMS_ORG,
+    'x-sandbox-name': SANDBOX_NAME,
+  }
+}
+
+/**
+ * Readable message from any error the routes catch: an Adobe API (axios) error
+ * body (title, message, or IMS's error_description / error), else the error's
+ * own message. A refused connection is an AggregateError (one per address
+ * tried) with an empty message, so its first inner error is used.
+ */
+function adobeErrorMessage(err) {
+  const d = err?.response?.data
+  const fromBody = [d?.title, d?.message, d?.error_description, d?.error].find(v => typeof v === 'string' && v.trim())
+  return fromBody || err?.message || err?.errors?.[0]?.message || err?.code || String(err)
+}
+
+/** First sentence of a message, without its closing full stop. */
+function firstSentence(msg) {
+  return String(msg).trim().split(/(?<=\.)\s+/)[0].replace(/\.$/, '')
+}
+
+module.exports = { getAccessToken, tenantFromHost, aepHeaders, adobeErrorMessage, firstSentence }

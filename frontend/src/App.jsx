@@ -1,211 +1,30 @@
 import { useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo, lazy, Suspense } from 'react'
-import {
-  SlidersHorizontal, Upload, ShieldCheck, Layers, Plug, Unplug, ChevronDown,
-  SquareTerminal, Plus, X, Play, Square, Eraser, History, ListTree, TextAlignStart,
-} from 'lucide-react'
+import { Play, Square, History, ListTree, TextAlignStart } from 'lucide-react'
 import api, { SESSION_EXPIRED, DIRECT_SESSION_EXPIRED, getServerConfig, notifySessionExpired, isSessionError } from './api.js'
-import QueryPane, { ErrorPanel } from './QueryPane.jsx'
-import Btn, { IconBtn } from './Button.jsx'
+import QueryPane from './QueryPane.jsx'
+import { IconBtn } from './Button.jsx'
 import { isRunShortcut, RUN_SHORTCUT, RUN_SHORTCUT_ARIA, FORMAT_SHORTCUT, FORMAT_SHORTCUT_ARIA } from './sqlStatements.js'
 import { useTheme } from './theme.js'
 import ThemeToggle from './ThemeToggle.jsx'
 import { SessionTimer, SessionWarning } from './Session.jsx'
 import HistoryPanel from './HistoryPanel.jsx'
 import { loadHistory, addHistory, removeHistory, clearHistory } from './queryHistory.js'
-import ConnectionProfiles from './ConnectionProfiles.jsx'
 import { loadProfiles, saveProfiles } from './profiles.js'
-import { STORAGE_KEYS, loadJSON, saveJSON } from './storage.js'
+import { C } from './tokens.js'
+import { Logo, StatusPill } from './ui.jsx'
+import { parseConnectString } from './connectString.js'
+import { useQueryTabs } from './useQueryTabs.js'
+import QueryTabs from './QueryTabs.jsx'
+import ConnectionCard from './ConnectionCard.jsx'
+import AepConnectionForm from './AepConnectionForm.jsx'
+import DirectConnectionForm from './DirectConnectionForm.jsx'
+import ConsolePanel from './ConsolePanel.jsx'
 
 // The Dataset Explorer is AEP-only, so Direct Connection users never download it.
 const DatasetExplorer = lazy(() => import('./DatasetExplorer.jsx'))
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 const ts = () => new Date().toISOString().replace('T', ' ').slice(0, 23)
-
-// ─── query tabs ──────────────────────────────────────────────────────────────
-// Tabs (name, SQL, order) and the active tab are saved to localStorage and
-// restored on reload. Only editor state comes back — nothing is re-run.
-const MAX_PANES = 10
-const MAX_TAB_NAME = 40
-
-/** Saved tabs → { panes: [{ id, label, custom }], sql: { [id]: text }, active }, or null. */
-function loadSavedTabs() {
-  const saved = loadJSON(STORAGE_KEYS.tabs, null)
-  if (!saved || !Array.isArray(saved.tabs)) return null
-  const seen = new Set()
-  const tabs = saved.tabs
-    .filter(t => t && Number.isFinite(t.id) && typeof t.name === 'string' && !seen.has(t.id) && seen.add(t.id))
-    .slice(0, MAX_PANES)
-  if (!tabs.length) return null
-  return {
-    panes: tabs.map((t, i) => {
-      const name = t.name.trim().slice(0, MAX_TAB_NAME)
-      return { id: t.id, label: name || `Query ${i + 1}`, custom: !!t.custom && !!name }
-    }),
-    sql: Object.fromEntries(tabs.map(t => [t.id, typeof t.sql === 'string' ? t.sql : ''])),
-    active: Math.min(Math.max(0, Number(saved.active) || 0), tabs.length - 1),
-  }
-}
-
-// Parses a Postgres connect string into { host, port, dbName, user, password, sslmode }.
-// Accepts the libpq key=value form — optionally wrapped as `psql "…"`, as AEP's
-// "Credentials" panel copies it — or a postgres:// / postgresql:// URI.
-// Only keys present in the string are returned. Throws on unparseable input.
-function parseConnectString(raw) {
-  let s = raw.trim().replace(/^psql\s+/i, '').trim()
-  if (s.length >= 2 && (s[0] === '"' || s[0] === "'") && s.at(-1) === s[0]) s = s.slice(1, -1).trim()
-  if (!s) throw new Error('Connect string is empty.')
-
-  if (/^postgres(ql)?:\/\//i.test(s)) {
-    let u
-    try { u = new URL(s) } catch { throw new Error('Invalid postgres:// URI.') }
-    const out = {}
-    if (u.hostname) out.host = decodeURIComponent(u.hostname)
-    if (u.port) out.port = u.port
-    const db = decodeURIComponent(u.pathname.replace(/^\//, ''))
-    if (db) out.dbName = db
-    if (u.username) out.user = decodeURIComponent(u.username)
-    if (u.password) out.password = decodeURIComponent(u.password)
-    for (const [k, v] of u.searchParams) {
-      if (k === 'host') out.host = v
-      else if (k === 'port') out.port = v
-      else if (k === 'dbname') out.dbName = v
-      else if (k === 'user') out.user = v
-      else if (k === 'password') out.password = v
-      else if (k === 'sslmode') out.sslmode = v
-    }
-    return out
-  }
-
-  // libpq key=value pairs; values may be single-quoted with \' and \\ escapes.
-  const kv = {}
-  let i = 0
-  while (i < s.length) {
-    while (i < s.length && /\s/.test(s[i])) i++
-    if (i >= s.length) break
-    const keyStart = i
-    while (i < s.length && s[i] !== '=' && !/\s/.test(s[i])) i++
-    const key = s.slice(keyStart, i).toLowerCase()
-    while (i < s.length && /\s/.test(s[i])) i++
-    if (!key || s[i] !== '=') throw new Error(`Expected "=" after "${key || s.slice(keyStart, keyStart + 10)}".`)
-    i++
-    while (i < s.length && /\s/.test(s[i])) i++
-    let val = ''
-    if (s[i] === "'") {
-      i++
-      while (i < s.length && s[i] !== "'") {
-        if (s[i] === '\\' && i + 1 < s.length) i++
-        val += s[i++]
-      }
-      if (s[i] !== "'") throw new Error(`Unterminated quoted value for "${key}".`)
-      i++
-    } else {
-      while (i < s.length && !/\s/.test(s[i])) {
-        if (s[i] === '\\' && i + 1 < s.length) i++
-        val += s[i++]
-      }
-    }
-    kv[key] = val
-  }
-  const out = {}
-  if (kv.host ?? kv.hostaddr) out.host = kv.host ?? kv.hostaddr
-  if (kv.port) out.port = kv.port
-  if (kv.dbname) out.dbName = kv.dbname
-  if (kv.user) out.user = kv.user
-  if (kv.password) out.password = kv.password
-  if (kv.sslmode) out.sslmode = kv.sslmode
-  if (!Object.keys(out).length) throw new Error('No host, port, dbname, user or password found.')
-  return out
-}
-
-// ─── design tokens (single source of truth) ──────────────────────────────────
-// Palette: derived from the project logo (public/favicon.svg) —
-// deep navy brand (#0F172A → #1E3A8A), sky accent (#0EA5E9), slate neutrals.
-const C = {
-  pageBg:       'bg-[var(--page-bg)]',
-  cardBg:       'bg-surface',
-  cardBorder:   'border-slate-200',
-  inputBg:      'bg-surface',
-  inputBorder:  'border-slate-300',
-  labelText:    'text-slate-500',
-  bodyText:     'text-slate-700',
-  headingText:  'text-slate-900',
-  mutedText:    'text-slate-400',
-  accentBg:     'bg-blue-600',
-  accentHover:  'hover:bg-blue-700',
-  accentText:   'text-blue-600',
-  successBg:    'bg-emerald-600',
-  successHover: 'hover:bg-emerald-700',
-  dangerBg:     'bg-rose-600',
-  dangerHover:  'hover:bg-rose-700',
-  divider:      'border-slate-200',
-  tabActiveBg:  'bg-surface',
-  tabActiveText:'text-slate-900',
-  tabInactiveText: 'text-slate-500',
-  consoleBg:    'bg-[#0b1220]',
-  consoleBorder:'border-[#1e293b]',
-  brandGradient:'bg-gradient-to-r from-[#0F172A] via-[#132257] to-[#1E3A8A]',
-}
-
-// shared text-input styling
-const inputCls = `w-full rounded-lg border ${C.inputBorder} ${C.inputBg} px-3 py-2 text-sm ${C.bodyText} placeholder-slate-400 shadow-sm transition-colors focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 disabled:bg-slate-50 disabled:text-slate-500 disabled:cursor-not-allowed`
-
-// ─── small primitives ─────────────────────────────────────────────────────────
-function Logo({ className = 'w-9 h-9' }) {
-  return <img src="/favicon.svg" alt="AEP Query Editor logo" className={`${className} shrink-0`} />
-}
-
-const labelCls = `block text-[11px] font-semibold uppercase tracking-wider mb-1.5 ${C.labelText}`
-
-function Label({ children }) {
-  return <label className={labelCls}>{children}</label>
-}
-
-function ReadonlyField({ value, placeholder }) {
-  return (
-    <input
-      readOnly
-      value={value}
-      placeholder={placeholder}
-      className={`w-full rounded-lg border ${C.cardBorder} bg-slate-50 px-3 py-2 text-sm ${C.bodyText} placeholder-slate-400 focus:outline-none font-mono truncate`}
-    />
-  )
-}
-
-// Rendered on the dark brand header
-function StatusPill({ status }) {
-  const cfg = {
-    idle:       { dot: 'bg-slate-400',                            label: 'Not connected' },
-    connecting: { dot: 'bg-amber-400 animate-pulse',              label: 'Connecting…'   },
-    connected:  { dot: 'bg-emerald-400 shadow-[0_0_0_3px_rgba(52,211,153,0.25)]', label: 'Connected' },
-    error:      { dot: 'bg-red-500 shadow-[0_0_0_3px_rgba(239,68,68,0.25)]',      label: 'Failed'    },
-  }
-  const { dot, label } = cfg[status] || cfg.idle
-  return (
-    <span title={label} className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/10 px-2.5 sm:px-3 py-1 text-xs font-medium text-white backdrop-blur-sm whitespace-nowrap">
-      <span className={`w-2 h-2 rounded-full ${dot}`} />
-      {/* dot only on phones, where the header also holds the theme switch and session timer */}
-      <span className="sr-only sm:not-sr-only">{label}</span>
-    </span>
-  )
-}
-
-function CardTitle({ icon, title, subtitle, children, className = 'mb-5' }) {
-  return (
-    <div className={`flex flex-wrap items-center justify-between gap-3 transition-[margin] duration-300 ${className}`}>
-      <div className="flex items-center gap-3 min-w-0">
-        <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
-          {icon}
-        </div>
-        <div className="min-w-0">
-          <h2 className={`text-sm font-semibold ${C.headingText} leading-tight`}>{title}</h2>
-          {subtitle && <p className={`text-xs ${C.mutedText} mt-0.5 truncate`}>{subtitle}</p>}
-        </div>
-      </div>
-      {children}
-    </div>
-  )
-}
 
 // ─── main app ─────────────────────────────────────────────────────────────────
 export default function App() {
@@ -246,16 +65,9 @@ export default function App() {
   const [themePref, setThemePref, resolvedTheme] = useTheme()
   const dark = resolvedTheme === 'dark'
 
-  // ── multi-pane state (restored from localStorage) ────────────────────────
-  const [savedTabs]                       = useState(loadSavedTabs)
-  const [panes, setPanes]                 = useState(() => savedTabs?.panes ?? [{ id: Date.now() + 1, label: 'Query 1', custom: false }])
-  const [activePane, setActivePane]       = useState(savedTabs?.active ?? 0) // index into panes[]
-  const paneRefs                          = useRef({})  // keyed by pane.id
-  const paneSql                           = useRef(savedTabs?.sql ?? {}) // pane.id → editor text, for persistence
-  const [runningPanes, setRunningPanes]   = useState({}) // pane.id → 'running' | 'cancelling' while its query runs
-  const tabBarRef                         = useRef(null)
-  const [renaming, setRenaming]           = useState(null) // id of the tab whose name is being edited
-  const renameCancelled                   = useRef(false)
+  // ── query tabs (see useQueryTabs) ────────────────────────────────────────
+  const tabs = useQueryTabs()
+  const { panes, activePane, paneRefs, savedTabs, setRunningPanes, handlePaneQueryChange, activePaneId, activeRunning, activeCancelling } = tabs
 
   // ── query history / session warning / profiles ───────────────────────────
   const [historyAnchor, setHistoryAnchor] = useState(null) // History button while the panel is open
@@ -274,19 +86,11 @@ export default function App() {
   const [connecting, setConnecting]       = useState(false)
 
   const [logs, setLogs]                   = useState([])
-  const consoleRef                        = useRef(null)
   const fileInputRef                      = useRef()
 
   const addLog = useCallback((level, message) => {
     setLogs(prev => [...prev, { ts: ts(), level, message }])
   }, [])
-
-  // Auto-scroll the console box to its newest entry. Scrolls only the console's
-  // own container — scrollIntoView() would also scroll the page to the console.
-  useEffect(() => {
-    const el = consoleRef.current
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
-  }, [logs])
 
   // Restore state from sessionStorage on mount
   useEffect(() => {
@@ -513,6 +317,18 @@ export default function App() {
     addLog('info', `Disconnected from ${label}.`)
   }
 
+  // ── configuration card ───────────────────────────────────────────────────
+  const handleModeChange = (mode) => { setConnMode(mode); setConnStatus('idle') }
+
+  const handleSandboxChange = (name) => {
+    setSelectedSandbox(name)
+    if (connStatus === 'connected') { setConnStatus('idle'); addLog('info', 'Sandbox changed — disconnected.') }
+  }
+
+  const configSubtitle = connStatus === 'connected'
+    ? `Connected · ${connMode === 'direct' ? `${directHost}:${shownPort}/${directDb}` : `${selectedSandbox}${tenant ? ` · ${tenant}` : ''}`}`
+    : connMode === 'aep' ? 'Authenticate with AEP API credentials and pick a sandbox' : 'Connect with raw database parameters'
+
   // ── dataset explorer credentials (AEP mode only, while connected) ────────
   const explorerCreds = useMemo(() => (
     connMode === 'aep' && connStatus === 'connected' && session && selectedSandbox
@@ -632,97 +448,6 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  // Keep the active tab visible when the strip scrolls (narrow screens, many tabs).
-  // Adjusts only the strip's scrollLeft, never the page scroll.
-  useEffect(() => {
-    const bar = tabBarRef.current
-    const tab = bar?.querySelector('[aria-selected="true"]')
-    if (!tab) return
-    const left = tab.offsetLeft - bar.offsetLeft
-    if (left < bar.scrollLeft) bar.scrollLeft = left - 4
-    else if (left + tab.offsetWidth > bar.scrollLeft + bar.clientWidth) bar.scrollLeft = left + tab.offsetWidth - bar.clientWidth + 4
-  }, [activePane, panes.length])
-
-  const activePaneId  = panes[activePane]?.id
-  const activeRunning    = !!runningPanes[activePaneId]
-  const activeCancelling = runningPanes[activePaneId] === 'cancelling'
-
-  // ── tab persistence ──────────────────────────────────────────────────────
-  // Saved on every tab change, shortly after typing stops, and when the page
-  // is hidden or closed. Only names, SQL, order and the active tab are kept.
-  const tabsRef = useRef({ panes, activePane })
-  useLayoutEffect(() => { tabsRef.current = { panes, activePane } })
-  const persistTimer = useRef(0)
-  const persistTabs = useCallback(() => {
-    clearTimeout(persistTimer.current)
-    const { panes: ps, activePane: active } = tabsRef.current
-    saveJSON(STORAGE_KEYS.tabs, {
-      tabs: ps.map(p => ({ id: p.id, name: p.label, custom: !!p.custom, sql: paneSql.current[p.id] ?? '' })),
-      active,
-    })
-  }, [])
-  useEffect(() => { persistTabs() }, [panes, activePane, persistTabs])
-  useEffect(() => {
-    window.addEventListener('pagehide', persistTabs)
-    return () => window.removeEventListener('pagehide', persistTabs)
-  }, [persistTabs])
-
-  const handlePaneQueryChange = (id, text) => {
-    paneSql.current[id] = text
-    clearTimeout(persistTimer.current)
-    persistTimer.current = setTimeout(persistTabs, 400)
-  }
-
-  // ── pane management ──────────────────────────────────────────────────────
-  const handleAddPane = () => {
-    if (panes.length >= MAX_PANES) return
-    const newPane = { id: Date.now(), label: `Query ${panes.length + 1}`, custom: false }
-    const newPanes = [...panes, newPane]
-    setPanes(newPanes)
-    setActivePane(newPanes.length - 1)
-  }
-
-  const handleClosePane = (idx) => {
-    if (panes.length === 1) return // always keep at least one
-    const pane = panes[idx]
-    delete paneRefs.current[pane.id]
-    delete paneSql.current[pane.id]
-    setRunningPanes(prev => { const next = { ...prev }; delete next[pane.id]; return next })
-    const newPanes = panes.filter((_, i) => i !== idx)
-    // relabel default names to keep them tidy; renamed tabs keep their names
-    const relabeled = newPanes.map((p, i) => (p.custom ? p : { ...p, label: `Query ${i + 1}` }))
-    setPanes(relabeled)
-    setActivePane(Math.min(idx, relabeled.length - 1))
-  }
-
-  // Rename: double-click a tab (or F2). An empty name restores the default.
-  const startRename = (id) => {
-    renameCancelled.current = false
-    setRenaming(id)
-  }
-
-  const commitRename = (id, value) => {
-    setRenaming(null)
-    if (renameCancelled.current) return
-    const name = value.trim().slice(0, MAX_TAB_NAME)
-    setPanes(ps => ps.map((p, i) => {
-      if (p.id !== id) return p
-      return name ? { ...p, label: name, custom: true } : { ...p, label: `Query ${i + 1}`, custom: false }
-    }))
-  }
-
-  const onTabKeyDown = (e, idx) => {
-    if (e.target !== e.currentTarget) return // keys typed in the rename field
-    if (e.key === 'F2') { e.preventDefault(); startRename(panes[idx].id) }
-    else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setActivePane(idx) }
-    else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-      e.preventDefault()
-      const next = (idx + (e.key === 'ArrowRight' ? 1 : -1) + panes.length) % panes.length
-      setActivePane(next)
-      e.currentTarget.parentElement?.querySelectorAll('[role="tab"]')[next]?.focus()
-    }
-  }
-
   // ── render ───────────────────────────────────────────────────────────────
   return (
     <div className={`min-h-screen ${C.pageBg} flex flex-col text-slate-700 antialiased`}>
@@ -769,309 +494,31 @@ export default function App() {
       <main className="flex flex-col gap-5 px-3 sm:px-6 py-5 sm:py-6 flex-1 max-w-screen-2xl w-full mx-auto">
 
         {/* ── CONFIGURATION CARD ── */}
-        <section className={`${C.cardBg} rounded-2xl border ${C.cardBorder} shadow-sm p-4 sm:p-6`}>
-
-          {/* Card header + mode toggle / collapsed summary */}
-          <CardTitle
-            title="Configuration"
-            className={configOpen ? 'mb-5' : 'mb-0'}
-            subtitle={
-              connStatus === 'connected'
-                ? `Connected · ${connMode === 'direct' ? `${directHost}:${shownPort}/${directDb}` : `${selectedSandbox}${tenant ? ` · ${tenant}` : ''}`}`
-                : connMode === 'aep' ? 'Authenticate with AEP API credentials and pick a sandbox' : 'Connect with raw database parameters'
-            }
-            icon={<SlidersHorizontal size={16} strokeWidth={2.25} />}
-          >
-            <div className="flex items-center gap-2 ml-auto">
-              {/* Mode toggle (segmented control) — hidden while collapsed */}
-              {configOpen && (
-                <div className="flex rounded-lg bg-slate-100 p-1 gap-1 border border-slate-200">
-                  {[
-                    { id: 'aep',    label: 'AEP API' },
-                    { id: 'direct', label: 'Direct Connection' },
-                  ].map(({ id, label }) => (
-                    <button
-                      key={id}
-                      onClick={() => { if (connStatus !== 'connected') { setConnMode(id); setConnStatus('idle') } }}
-                      disabled={connStatus === 'connected'}
-                      className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-all disabled:cursor-not-allowed ${
-                        connMode === id
-                          ? 'bg-surface text-blue-700 shadow-sm ring-1 ring-slate-200'
-                          : 'text-slate-500 hover:text-slate-800 disabled:hover:text-slate-500'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {/* Disconnect stays reachable while the card is collapsed */}
-              {!configOpen && (
-                <Btn variant="danger" size="sm" icon={Unplug} onClick={handleDisconnect}>
-                  Disconnect
-                </Btn>
-              )}
-
-              {connStatus === 'connected' && (
-                <Btn
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setConfigCollapsed(c => !c)}
-                  title={configOpen ? 'Collapse configuration' : 'Expand configuration'}
-                  className="!px-2"
-                >
-                  <ChevronDown
-                    size={16}
-                    strokeWidth={2.25}
-                    className={`transition-transform duration-300 ${configOpen ? 'rotate-180' : ''}`}
-                  />
-                  <span className="sr-only">{configOpen ? 'Collapse configuration' : 'Expand configuration'}</span>
-                </Btn>
-              )}
-            </div>
-          </CardTitle>
-
-          {/* Collapsible body (animated via grid-template-rows 1fr ↔ 0fr) */}
-          <div
-            className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${configOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'}`}
-            inert={!configOpen}
-          >
-          <div className="min-h-0 overflow-hidden -m-1 p-1">
-
-          {/* ── AEP API mode ── */}
+        <ConnectionCard
+          connMode={connMode}
+          onModeChange={handleModeChange}
+          connStatus={connStatus}
+          configOpen={configOpen}
+          onToggleOpen={() => setConfigCollapsed(c => !c)}
+          subtitle={configSubtitle}
+          handleDisconnect={handleDisconnect}
+        >
           {connMode === 'aep' && (
-            <>
-              <div className="grid grid-cols-12 gap-x-4 gap-y-3 items-start">
-                {/* Config File — 3 cols */}
-                <div className="col-span-12 md:col-span-6 lg:col-span-3">
-                  <Label>Config File</Label>
-                  <Btn variant="secondary" icon={Upload} onClick={() => { renewingRef.current = false; fileInputRef.current?.click() }} loading={uploading} className="w-full">
-                    {uploading ? 'Verifying…' : session ? 'Re-upload Config' : 'Upload Config JSON'}
-                  </Btn>
-                  <p className="h-5 mt-1.5 text-[11px] flex items-center gap-1">
-                    {session && (
-                      <>
-                        <span
-                          className="text-emerald-600 font-medium flex items-center gap-1"
-                          title={`Credentials are encrypted in an HttpOnly cookie and never stored in the browser. Expires ${new Date(session.expiresAt).toLocaleString()}.`}
-                        >
-                          <ShieldCheck size={13} strokeWidth={2.25} />
-                          Secured in session
-                        </span>
-                        <button
-                          type="button"
-                          onClick={handleForgetConfig}
-                          disabled={connStatus === 'connected'}
-                          title={connStatus === 'connected' ? 'Disconnect first' : 'Remove credentials from this browser session'}
-                          className="ml-auto font-semibold text-slate-400 hover:text-rose-600 disabled:opacity-40 disabled:hover:text-slate-400 disabled:cursor-not-allowed"
-                        >
-                          Forget
-                        </button>
-                      </>
-                    )}
-                  </p>
-                </div>
-
-                {/* Organization — 4 cols */}
-                <div className="col-span-12 md:col-span-6 lg:col-span-4">
-                  <Label>Organization (IMS_ORG)</Label>
-                  <ReadonlyField value={org} placeholder="Upload config to populate" />
-                  <div className="hidden lg:block h-5 mt-1.5" />
-                </div>
-
-                {/* Tenant — 3 cols */}
-                <div className="col-span-12 md:col-span-6 lg:col-span-3">
-                  <Label>Tenant</Label>
-                  <ReadonlyField value={tenant} placeholder="Load sandboxes to populate" />
-                  <div className="hidden lg:block h-5 mt-1.5" />
-                </div>
-
-                {/* Load Sandboxes — 2 cols */}
-                <div className="col-span-12 md:col-span-6 lg:col-span-2">
-                  <span className="hidden md:block"><Label>&#8203;</Label></span>
-                  <Btn variant="secondary" icon={Layers} onClick={handleLoadSandboxes} disabled={!session} loading={loadingSandboxes} className="w-full">
-                    {loadingSandboxes ? 'Loading…' : 'Load Sandboxes'}
-                  </Btn>
-                  <div className="hidden lg:block h-5 mt-1.5" />
-                </div>
-
-                {sandboxNotice && (
-                  <div className="col-span-12">
-                    <ErrorPanel
-                      {...sandboxNotice}
-                      action={<IconBtn size="sm" variant="ghost" icon={X} label="Dismiss" onClick={() => setSandboxNotice(null)} />}
-                    />
-                  </div>
-                )}
-              </div>
-
-              <div className={`border-t ${C.divider} my-4`} />
-
-              {/* Sandbox + Connect row */}
-              <div className="grid grid-cols-12 gap-x-4 gap-y-3 items-end">
-                <div className="col-span-12 md:col-span-9 lg:col-span-10">
-                  <Label>Sandbox</Label>
-                  <div className="relative">
-                    <select
-                      value={selectedSandbox}
-                      onChange={e => {
-                        setSelectedSandbox(e.target.value)
-                        if (connStatus === 'connected') { setConnStatus('idle'); addLog('info', 'Sandbox changed — disconnected.') }
-                      }}
-                      disabled={sandboxes.length === 0 || connStatus === 'connected'}
-                      className={`${inputCls} appearance-none pr-9 cursor-pointer`}
-                    >
-                      <option value="">— Select a Sandbox —</option>
-                      {sandboxes.map(s => <option key={s.name} value={s.name}>{s.title}</option>)}
-                    </select>
-                    <ChevronDown size={16} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                  </div>
-                </div>
-                <div className="col-span-12 md:col-span-3 lg:col-span-2">
-                  {connStatus === 'connected' ? (
-                    <Btn variant="danger" icon={Unplug} onClick={handleDisconnect} className="w-full">
-                      Disconnect
-                    </Btn>
-                  ) : (
-                    <Btn variant="primary" icon={Plug} onClick={handleConnect} disabled={!selectedSandbox} loading={connecting} className="w-full">
-                      {connecting ? 'Connecting…' : 'Connect'}
-                    </Btn>
-                  )}
-                </div>
-              </div>
-            </>
+            <AepConnectionForm
+              {...{ session, uploading, handleForgetConfig, connStatus, org, tenant, handleLoadSandboxes, loadingSandboxes, sandboxNotice, sandboxes, selectedSandbox, handleConnect, handleDisconnect, connecting }}
+              onUpload={() => { renewingRef.current = false; fileInputRef.current?.click() }}
+              onDismissNotice={() => setSandboxNotice(null)}
+              onSandboxChange={handleSandboxChange}
+            />
           )}
-
-          {/* ── Direct Connection mode ── */}
           {connMode === 'direct' && (
-            <>
-            {connStatus !== 'connected' && (
-              <>
-                <ConnectionProfiles
-                  profiles={profiles}
-                  onChange={setProfiles}
-                  fields={{ host: directHost, port: directPort, dbName: directDb, user: directUser }}
-                  onApply={applyProfile}
-                  addLog={addLog}
-                  inputClassName={inputCls}
-                  labelClassName={labelCls}
-                />
-                <div className={`border-t ${C.divider} my-4`} />
-                <div className="grid grid-cols-12 gap-x-4 gap-y-3 items-end">
-                  <div className="col-span-12 md:col-span-9 lg:col-span-10">
-                    <Label>Connect String (optional)</Label>
-                    <input
-                      type="password"
-                      autoComplete="off"
-                      spellCheck={false}
-                      value={connectString}
-                      onChange={e => setConnectString(e.target.value)}
-                      onKeyDown={e => { if (e.key === 'Enter' && connectString.trim()) handleParseConnectString() }}
-                      placeholder='Paste psql "sslmode=require host=… port=… dbname=… user=… password=…" or postgresql://…'
-                      className={`${inputCls} font-mono`}
-                    />
-                  </div>
-                  <div className="col-span-12 md:col-span-3 lg:col-span-2">
-                    <Btn variant="secondary" icon={SlidersHorizontal} onClick={handleParseConnectString} disabled={!connectString.trim()} className="w-full">
-                      Fill Fields
-                    </Btn>
-                  </div>
-                </div>
-                <div className={`border-t ${C.divider} my-4`} />
-              </>
-            )}
-            <div className="grid grid-cols-12 gap-x-4 gap-y-3 items-end">
-              {/* Host — 4 cols */}
-              <div className="col-span-12 md:col-span-8 lg:col-span-4">
-                <Label>Host</Label>
-                <input
-                  type="text"
-                  value={directHost}
-                  onChange={e => setDirectHost(e.target.value)}
-                  placeholder="e.g. foo.platform-query.adobe.io"
-                  disabled={connStatus === 'connected'}
-                  className={inputCls}
-                />
-              </div>
-
-              {/* Port — 1 col */}
-              <div className="col-span-6 md:col-span-4 lg:col-span-1">
-                <Label>Port</Label>
-                <input
-                  type="text"
-                  value={directPort}
-                  onChange={e => setDirectPort(e.target.value)}
-                  placeholder={defaultPort}
-                  disabled={connStatus === 'connected'}
-                  className={inputCls}
-                />
-              </div>
-
-              {/* DB Name — 2 cols */}
-              <div className="col-span-6 md:col-span-4 lg:col-span-2">
-                <Label>Database</Label>
-                <input
-                  type="text"
-                  value={directDb}
-                  onChange={e => setDirectDb(e.target.value)}
-                  placeholder="dbname"
-                  disabled={connStatus === 'connected'}
-                  className={inputCls}
-                />
-              </div>
-
-              {/* User — 2 cols */}
-              <div className="col-span-6 md:col-span-4 lg:col-span-2">
-                <Label>User</Label>
-                <input
-                  type="text"
-                  value={directUser}
-                  onChange={e => setDirectUser(e.target.value)}
-                  placeholder="username"
-                  disabled={connStatus === 'connected'}
-                  className={inputCls}
-                />
-              </div>
-
-              {/* Password — 1 col */}
-              <div className="col-span-6 md:col-span-4 lg:col-span-1">
-                <Label>Password</Label>
-                <input
-                  type="password"
-                  value={directPwd}
-                  onChange={e => setDirectPwd(e.target.value)}
-                  placeholder="••••••"
-                  disabled={connStatus === 'connected'}
-                  className={inputCls}
-                />
-              </div>
-
-              {/* Connect / Disconnect — 2 cols */}
-              <div className="col-span-12 lg:col-span-2">
-                {connStatus === 'connected' ? (
-                  <Btn variant="danger" icon={Unplug} onClick={handleDisconnect} className="w-full">
-                    Disconnect
-                  </Btn>
-                ) : (
-                  <Btn
-                    variant="primary"
-                    icon={Plug}
-                    onClick={handleConnect}
-                    disabled={!directHost || !directDb || !directUser}
-                    loading={connecting}
-                    className="w-full"
-                  >
-                    {connecting ? 'Connecting…' : 'Connect'}
-                  </Btn>
-                )}
-              </div>
-            </div>
-            </>
+            <DirectConnectionForm
+              {...{ connStatus, profiles, setProfiles, applyProfile, addLog, connectString, setConnectString, handleParseConnectString }}
+              {...{ directHost, setDirectHost, directPort, setDirectPort, defaultPort, directDb, setDirectDb, directUser, setDirectUser, directPwd, setDirectPwd }}
+              {...{ handleConnect, handleDisconnect, connecting }}
+            />
           )}
-          </div>
-          </div>
-        </section>
+        </ConnectionCard>
 
         {/* ── EXPLORER + WORKSPACE ── */}
         {/* Dataset Explorer relies on AEP APIs, so it is hidden in Direct mode */}
@@ -1094,69 +541,7 @@ export default function App() {
 
           {/* Toolbar: Query 1 … Query 10 / [+] / [Format] [History] [Explain] [Cancel] [Run] */}
           <div className={`flex items-center gap-2 px-3 sm:px-4 py-2.5 border-b ${C.divider} bg-slate-50/70 rounded-t-2xl`}>
-            <div ref={tabBarRef} role="tablist" aria-label="Query tabs" className="flex items-center gap-1 min-w-0 overflow-x-auto">
-              {panes.map((pane, idx) => (
-                <div
-                  key={pane.id}
-                  role="tab"
-                  aria-selected={activePane === idx}
-                  tabIndex={activePane === idx ? 0 : -1}
-                  onClick={() => setActivePane(idx)}
-                  onDoubleClick={() => startRename(pane.id)}
-                  onKeyDown={e => onTabKeyDown(e, idx)}
-                  title={renaming === pane.id ? undefined : `${pane.label} — double-click or F2 to rename`}
-                  className={`group flex items-center gap-2 pl-3 ${panes.length > 1 ? 'pr-2' : 'pr-3'} py-1.5 text-sm font-medium rounded-lg border cursor-pointer transition-all select-none whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ${
-                    activePane === idx
-                      ? `bg-surface border-slate-200 ${C.tabActiveText} shadow-sm`
-                      : `bg-transparent border-transparent ${C.tabInactiveText} hover:text-slate-900 hover:bg-surface/70`
-                  }`}
-                >
-                  <SquareTerminal size={15} strokeWidth={2} className={`shrink-0 hidden sm:block ${activePane === idx ? 'text-blue-600' : 'text-slate-400'}`} />
-                  {renaming === pane.id ? (
-                    <input
-                      autoFocus
-                      defaultValue={pane.label}
-                      maxLength={MAX_TAB_NAME}
-                      aria-label="Tab name"
-                      onFocus={e => e.target.select()}
-                      onClick={e => e.stopPropagation()}
-                      onDoubleClick={e => e.stopPropagation()}
-                      onBlur={e => commitRename(pane.id, e.target.value)}
-                      onKeyDown={e => {
-                        if (e.key === 'Enter') e.currentTarget.blur()
-                        else if (e.key === 'Escape') { renameCancelled.current = true; e.currentTarget.blur() }
-                      }}
-                      className="w-32 rounded border border-blue-400 bg-surface px-1.5 py-0 text-sm font-medium text-slate-900 outline-none ring-2 ring-blue-500/20"
-                    />
-                  ) : (
-                    <span className="max-w-[12rem] truncate">{pane.label}</span>
-                  )}
-                  {/* close button — only show if more than 1 pane */}
-                  {panes.length > 1 && (
-                    <button
-                      onClick={e => { e.stopPropagation(); handleClosePane(idx) }}
-                      className={`w-5 h-5 flex items-center justify-center rounded text-slate-400 hover:text-slate-900 hover:bg-slate-200 transition-all ${
-                        activePane === idx ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-                      }`}
-                      title="Close tab"
-                    >
-                      <X size={13} strokeWidth={2.5} />
-                    </button>
-                  )}
-                </div>
-              ))}
-
-              {/* + button (hidden when at max) */}
-              {panes.length < MAX_PANES && (
-                <button
-                  onClick={handleAddPane}
-                  className="flex items-center justify-center w-8 h-8 shrink-0 rounded-lg border border-dashed border-slate-300 text-slate-400 hover:text-blue-600 hover:border-blue-400 hover:bg-blue-50 transition-all"
-                  title="Add query tab"
-                >
-                  <Plus size={16} strokeWidth={2.25} />
-                </button>
-              )}
-            </div>
+            <QueryTabs tabs={tabs} />
 
             {/* Format / History / Explain / Run / Cancel — right-aligned, compact icon controls */}
             <div className="ml-auto flex items-center gap-1.5 shrink-0">
@@ -1242,47 +627,8 @@ export default function App() {
         </div>
 
         {/* ── CONSOLE LOG ── */}
-        <section className={`theme-fixed ${C.consoleBg} rounded-2xl border ${C.consoleBorder} shadow-sm flex flex-col overflow-hidden`} style={{ height: '200px' }}>
-          <div className={`flex items-center justify-between px-4 py-2.5 border-b ${C.consoleBorder} bg-[#0f172a] shrink-0`}>
-            <div className="flex items-center gap-2">
-              <div className="flex gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#ef4444]/70" />
-                <span className="w-2.5 h-2.5 rounded-full bg-[#f59e0b]/70" />
-                <span className="w-2.5 h-2.5 rounded-full bg-[#10b981]/70" />
-              </div>
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 ml-1.5">Console</span>
-              {logs.length > 0 && (
-                <span className="text-[10px] font-medium text-slate-400 bg-white/5 border border-white/10 rounded-full px-1.5 py-px tabular-nums">{logs.length}</span>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={() => setLogs([])}
-              className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-400 hover:text-white px-2.5 h-7 rounded-md border border-white/10 hover:bg-white/10 hover:border-white/20 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/40"
-            >
-              <Eraser size={13} strokeWidth={2.25} />
-              Clear
-            </button>
-          </div>
-          <div ref={consoleRef} className="console-scroll flex-1 overflow-y-auto px-4 py-2 font-mono text-[12px] space-y-0.5">
-            {logs.length === 0 && (
-              <span className="text-slate-600">No entries yet.</span>
-            )}
-            {logs.map((entry, i) => (
-              <div key={i} className="flex gap-3 leading-5">
-                <span className="text-slate-500 shrink-0 tabular-nums">{entry.ts}</span>
-                <span className={
-                  entry.level === 'error' ? 'text-red-400 shrink-0' :
-                  entry.level === 'warn'  ? 'text-amber-400 shrink-0' :
-                  'text-sky-400 shrink-0'
-                }>
-                  {entry.level === 'error' ? '✖' : entry.level === 'warn' ? '⚠' : '›'}
-                </span>
-                <span className={`break-all ${entry.level === 'error' ? 'text-red-300' : 'text-slate-300'}`}>{entry.message}</span>
-              </div>
-            ))}
-          </div>
-        </section>
+
+        <ConsolePanel logs={logs} onClear={() => setLogs([])} />
 
       </main>
 

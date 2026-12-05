@@ -160,6 +160,67 @@ test('Connect URL-encodes the sandbox name and returns the connection details', 
   assert.equal(await api.request('POST', '/connect', {}).then(x => x.status), 400)
 })
 
+test('Dataset Explorer: datasets stream by page, filtered, with merge policies', async () => {
+  await signIn()
+  const page = {
+    a1: { name: 'web_events', classification: { managedBy: 'CUSTOMER' }, tags: { 'adobe/pqs/table': ['web_events'], unifiedProfile: ['enabled:true'] }, schemaRef: { id: 'https://ns.adobe.com/acme/schemas/s1' }, extensions: { adobe_lakeHouse: { metrics: { rowCount: 42 } } } },
+    a2: { name: 'Profile-Snapshot-Export-1', classification: { managedBy: 'SYSTEM' }, tags: { unifiedProfile: ['mergePolicyId:mp-1'] } },
+    a3: { name: 'internal thing', classification: { managedBy: 'SYSTEM' } },
+    a4: { name: 'Journeys', classification: { managedBy: 'SYSTEM' } },
+  }
+  const pages = [page, {}]
+  const realGet = fakeAxios.get
+  fakeAxios.get = (url, opts) => {
+    if (url.endsWith('/catalog/dataSets')) return Promise.resolve({ data: pages[opts.params.start / 100] || {} })
+    if (url.includes('/mergePolicies/')) return Promise.resolve({ data: { name: 'Default Time-based', default: true } })
+    return realGet(url, opts)
+  }
+  try {
+    const r = await api.request('POST', '/datasets', { SANDBOX_NAME: 'dev' })
+    assert.equal(r.status, 200)
+    const msgs = r.text.trim().split('\n').map(l => JSON.parse(l))
+    const datasets = msgs.find(m => m.type === 'page').datasets
+    assert.deepEqual(datasets.map(d => [d.id, d.kind]), [['a1', 'standard'], ['a2', 'snapshot'], ['a4', 'system']])
+    assert.equal(datasets[0].rowCount, 42)
+    assert.equal(datasets[0].profileEnabled, true)
+    assert.equal(datasets[1].mergePolicyId, 'mp-1')
+    assert.deepEqual(msgs.find(m => m.type === 'mergePolicies').policies, { 'mp-1': { name: 'Default Time-based', default: true, isActiveOnEdge: false } })
+    assert.deepEqual(msgs.at(-1), { type: 'done', scanned: 4, total: 3 })
+  } finally {
+    fakeAxios.get = realGet
+  }
+})
+
+test('Dataset Explorer: schema fields become a tree', async () => {
+  await signIn()
+  const realGet = fakeAxios.get
+  let schemaUrl
+  fakeAxios.get = (url, opts) => {
+    if (url.includes('/schemaregistry/')) {
+      schemaUrl = url
+      return Promise.resolve({ data: { title: 'Web', properties: {
+        _acme: { type: 'object', properties: { tier: { type: 'string' } } },
+        timestamp: { type: 'string', format: 'date-time' },
+        tags: { type: 'array', items: { type: 'array', items: { type: 'string' } } },
+      } } })
+    }
+    return realGet(url, opts)
+  }
+  try {
+    const r = await api.request('POST', '/schema', { SANDBOX_NAME: 'dev', schemaId: 'https://ns.adobe.com/acme/schemas/s1' })
+    assert.equal(r.status, 200, r.text)
+    assert.ok(schemaUrl.endsWith('/schemas/_acme.schemas.s1'))
+    assert.deepEqual(r.data, { schemaId: 'https://ns.adobe.com/acme/schemas/s1', title: 'Web', fields: [
+      { name: '_acme', type: 'object', children: [{ name: 'tier', type: 'string' }] },
+      { name: 'timestamp', type: 'date-time' },
+      { name: 'tags', type: 'array', itemType: 'string', arrayDims: 2 },
+    ] })
+    assert.equal((await api.request('POST', '/schema', { SANDBOX_NAME: 'dev' })).status, 400)
+  } finally {
+    fakeAxios.get = realGet
+  }
+})
+
 test('sign out clears the cookie', async () => {
   await signIn()
   const r = await api.request('DELETE', '/session')

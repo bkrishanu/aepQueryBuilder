@@ -1,0 +1,168 @@
+// AEP API mode: Load Sandboxes, Connect, run queries.
+const express = require('express')
+const axios = require('axios')
+const { requireSession } = require('../lib/session')
+const { getAccessToken, tenantFromHost, aepHeaders, adobeErrorMessage, firstSentence } = require('../lib/aep')
+const { MAX_STATEMENTS, withPgClient } = require('../lib/pg')
+const { clientAbortSignal, statementsFromBody, executeQueryRequest } = require('../lib/queryRun')
+
+const router = express.Router()
+
+/**
+ * POST /api/sandboxes
+ * Body: {} — credentials come from the session cookie
+ * Returns: { sandboxes: [{name, title}], tenant, tenantError? }
+ * A credential Adobe won't let list sandboxes gets 403 { code: SANDBOX_PERMISSION, error, hint };
+ * tenantError says why the tenant (best-effort) could not be read.
+ */
+router.post('/api/sandboxes', requireSession, async (req, res) => {
+  const { API_KEY, CLIENT_SECRET, SCOPES, IMS_ORG } = req.body
+  try {
+    const token = await getAccessToken({ API_KEY, CLIENT_SECRET, SCOPES })
+
+    // List all sandboxes (x-sandbox-name header uses prod as default)
+    let sbRes
+    try {
+      sbRes = await axios.get(
+        'https://platform.adobe.io/data/foundation/sandbox-management/sandboxes',
+        {
+          headers: {
+            Accept: 'application/json',
+            Authorization: `Bearer ${token}`,
+            'x-api-key': API_KEY,
+            'x-gw-ims-org-id': IMS_ORG,
+            'x-sandbox-name': 'prod',
+          },
+        }
+      )
+    } catch (err) {
+      const status = err.response?.status
+      if (status === 401 || status === 403) {
+        // Never pass Adobe's 401 through: the client reads a 401 as an expired session.
+        return res.status(403).json({
+          code: 'SANDBOX_PERMISSION',
+          // Adobe's own follow-up ("Contact your administrator…") is dropped in favour of the hint
+          error: `This API credential is not allowed to list sandboxes\n[Adobe returned ${status}: ${firstSentence(adobeErrorMessage(err))}]`,
+          hint: 'In Adobe Admin Console, add the Sandbox Administration › View Sandboxes permission to the product profile assigned to this credential, then load again.',
+        })
+      }
+      throw err
+    }
+
+    const sandboxes = (sbRes.data.sandboxes || []).map(s => ({
+      name: s.name,
+      title: s.title,
+    }))
+
+    // Get tenant from connection params (using prod sandbox)
+    let tenant = ''
+    let tenantError
+    try {
+      const cpRes = await axios.get(
+        'https://platform.adobe.io/data/foundation/query/connection_parameters',
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'x-api-key': API_KEY,
+            'x-gw-ims-org-id': IMS_ORG,
+            'x-sandbox-name': 'prod',
+          },
+        }
+      )
+      tenant = tenantFromHost(cpRes.data.host)
+      if (!tenant) tenantError = 'Query Service returned no recognisable host.'
+    } catch (err) {
+      // tenant derivation is best-effort: report why, but still return the sandboxes
+      const status = err.response?.status
+      tenantError = status === 401 || status === 403
+        ? `no Query Service access in the prod sandbox (Adobe returned ${status}: ${adobeErrorMessage(err)})`
+        : adobeErrorMessage(err)
+    }
+
+    res.json({ sandboxes, tenant, ...(tenantError && { tenantError }) })
+  } catch (err) {
+    res.status(err.response ? 502 : 500).json({ error: adobeErrorMessage(err) })
+  }
+})
+
+/**
+ * POST /api/connect
+ * Body: { SANDBOX_NAME } — credentials come from the session cookie
+ * Returns: { host, port, dbName, username }
+ * Tests the Postgres connection and returns connection metadata.
+ */
+router.post('/api/connect', requireSession, async (req, res) => {
+  const { API_KEY, CLIENT_SECRET, SCOPES, IMS_ORG, SANDBOX_NAME } = req.body
+  if (typeof SANDBOX_NAME !== 'string' || !SANDBOX_NAME.trim()) {
+    return res.status(400).json({ error: 'SANDBOX_NAME is required.' })
+  }
+  try {
+    const token = await getAccessToken({ API_KEY, CLIENT_SECRET, SCOPES })
+
+    // 1. Retrieve sandbox details
+    await axios.get(
+      `https://platform.adobe.io/data/foundation/sandbox-management/sandboxes/${encodeURIComponent(SANDBOX_NAME)}`,
+      {
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${token}`,
+          'x-api-key': API_KEY,
+          'x-gw-ims-org-id': IMS_ORG,
+          'x-sandbox-name': SANDBOX_NAME,
+        },
+      }
+    )
+
+    // 2. Get connection parameters
+    const cpRes = await axios.get(
+      'https://platform.adobe.io/data/foundation/query/connection_parameters',
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'x-api-key': API_KEY,
+          'x-gw-ims-org-id': IMS_ORG,
+          'x-sandbox-name': SANDBOX_NAME,
+        },
+      }
+    )
+
+    const { host, port, dbName, username, token: pgToken } = cpRes.data
+
+    // 3. Verify Postgres connectivity
+    await withPgClient({ host, port, database: dbName, user: username, password: pgToken }, () => {})
+
+    res.json({ host, port, dbName, username })
+  } catch (err) {
+    const msg = adobeErrorMessage(err)
+    res.status(500).json({ error: msg })
+  }
+})
+
+/**
+ * POST /api/query
+ * Body: { SANDBOX_NAME, queries: [sql, …] } (or a single `query` string) —
+ * credentials come from the session cookie.
+ * Streams NDJSON (see executeQueryRequest): rows arrive in 'rows' batches and
+ * the final 'done' message carries the per-result-set summaries
+ *   { results: [{ statement, status, columns, rowCount, command, duration, truncated?, error? }], duration }
+ * Statements run sequentially on one connection; cancel through /api/query/cancel.
+ */
+router.post('/api/query', requireSession, async (req, res) => {
+  const { API_KEY, CLIENT_SECRET, SCOPES, IMS_ORG, SANDBOX_NAME } = req.body
+  const statements = statementsFromBody(req.body)
+  if (!statements) return res.status(400).json({ error: 'Query cannot be empty.' })
+  if (statements.length > MAX_STATEMENTS) return res.status(400).json({ error: `At most ${MAX_STATEMENTS} statements can run at once.` })
+
+  const signal = clientAbortSignal(res)
+  await executeQueryRequest(res, statements, signal, async () => {
+    const token = await getAccessToken({ API_KEY, CLIENT_SECRET, SCOPES })
+    const cpRes = await axios.get(
+      'https://platform.adobe.io/data/foundation/query/connection_parameters',
+      { headers: aepHeaders({ token, API_KEY, IMS_ORG, SANDBOX_NAME }), signal }
+    )
+    const { host, port, dbName, username, token: pgToken } = cpRes.data
+    return { host, port, database: dbName, user: username, password: pgToken }
+  }, { mode: 'aep', org: IMS_ORG, sandbox: SANDBOX_NAME })
+})
+
+module.exports = router

@@ -11,6 +11,7 @@ import { Modal } from './Overlay.jsx'
 import JsonTree from './JsonTree.jsx'
 import { ResultsTable, FilterBar, ColumnFilterPopover, ColumnPickerPopover } from './ResultGrid.jsx'
 import { useResultView } from './resultView.js'
+import { C } from './tokens.js'
 import { cellText, jsonValue, prettyValue, tsvField, toCSV, toJSON, downloadFile, exportFileName } from './cellValues.js'
 import { splitStatements, RUN_SHORTCUT, isQsCancellable, isQueryServiceTarget } from './sqlStatements.js'
 // sql-formatter is only needed once someone formats, so it is loaded on first use
@@ -20,15 +21,6 @@ const loadSqlFormat = () => (sqlFormatModule ??= import('./sqlFormat.js').catch(
   throw err
 }))
 
-// ─── shared design tokens (keep in sync with App.jsx C object) ───────────────
-const C = {
-  cardBg:      'bg-surface',
-  cardBorder:  'border-slate-200',
-  inputBg:     'bg-surface',
-  mutedText:   'text-slate-400',
-  bodyText:    'text-slate-700',
-  headingText: 'text-slate-900',
-}
 
 // ─── result helpers ───────────────────────────────────────────────────────────
 const plural  = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`
