@@ -16,7 +16,8 @@ function mockModule(name, exports) {
 
 /** Load server.js with `env` and wait until it answers. Returns an HTTP client. */
 async function startBackend(port, env = {}) {
-  Object.assign(process.env, { SESSION_SECRET: 'test-secret-'.repeat(4), ...env, PORT: String(port) })
+  // request logs are off unless a test file turns them on
+  Object.assign(process.env, { SESSION_SECRET: 'test-secret-'.repeat(4), LOG_REQUESTS: 'false', ...env, PORT: String(port) })
   const log = console.log
   console.log = () => {} // the "listening" line
   require(path.join(BACKEND_DIR, 'server.js'))

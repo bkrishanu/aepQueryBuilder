@@ -1,11 +1,10 @@
-import { useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo } from 'react'
+import { useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo, lazy, Suspense } from 'react'
 import {
   SlidersHorizontal, Upload, ShieldCheck, Layers, Plug, Unplug, ChevronDown,
   SquareTerminal, Plus, X, Play, Square, Eraser, History, ListTree, TextAlignStart,
 } from 'lucide-react'
 import api, { SESSION_EXPIRED, DIRECT_SESSION_EXPIRED, getServerConfig, notifySessionExpired, isSessionError } from './api.js'
 import QueryPane, { ErrorPanel } from './QueryPane.jsx'
-import DatasetExplorer from './DatasetExplorer.jsx'
 import Btn, { IconBtn } from './Button.jsx'
 import { isRunShortcut, RUN_SHORTCUT, RUN_SHORTCUT_ARIA, FORMAT_SHORTCUT, FORMAT_SHORTCUT_ARIA } from './sqlStatements.js'
 import { useTheme } from './theme.js'
@@ -16,6 +15,9 @@ import { loadHistory, addHistory, removeHistory, clearHistory } from './queryHis
 import ConnectionProfiles from './ConnectionProfiles.jsx'
 import { loadProfiles, saveProfiles } from './profiles.js'
 import { STORAGE_KEYS, loadJSON, saveJSON } from './storage.js'
+
+// The Dataset Explorer is AEP-only, so Direct Connection users never download it.
+const DatasetExplorer = lazy(() => import('./DatasetExplorer.jsx'))
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 const ts = () => new Date().toISOString().replace('T', ' ').slice(0, 23)
@@ -1077,12 +1079,14 @@ export default function App() {
         <div className={`grid grid-cols-1 ${connMode === 'aep' ? `workbench-grid ${explorerIsCollapsed ? 'workbench-grid--rail' : 'workbench-grid--explorer'}` : ''} gap-5 flex-1 items-stretch`}>
 
         {connMode === 'aep' && (
-          <DatasetExplorer
-            credentials={explorerCreds}
-            addLog={addLog}
-            collapsed={explorerIsCollapsed}
-            onToggleCollapsed={explorerCreds ? () => setExplorerCollapsed(c => !c) : undefined}
-          />
+          <Suspense fallback={<aside aria-label="Dataset Explorer" aria-busy="true" className="bg-surface rounded-2xl border border-slate-200 shadow-sm min-w-0 h-auto lg:h-[calc(100vh-7rem)] lg:min-h-[420px]" />}>
+            <DatasetExplorer
+              credentials={explorerCreds}
+              addLog={addLog}
+              collapsed={explorerIsCollapsed}
+              onToggleCollapsed={explorerCreds ? () => setExplorerCollapsed(c => !c) : undefined}
+            />
+          </Suspense>
         )}
 
         {/* ── PANE AREA (workspace card) — fills the viewport height on large screens ── */}

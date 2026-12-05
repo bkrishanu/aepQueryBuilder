@@ -24,7 +24,7 @@ tests and CI in place; the remaining features are not planned. What is left is l
 | 2.6 | TLS verification disabled | Security | S | Medium | ✅ Done for Query Service hosts (`PG_TLS_VERIFY=all` for any host) |
 | 3.1 | New IMS token + connection lookup on every query | Performance | M | Medium | ✖ Not planned — [project.md](project.md) requires tokens never be stored |
 | 3.2 | Results grid renders every row | Performance | M | Medium | ✅ Superseded — results are paged (`QUERY_PAGE_SIZE`, 100 rows) |
-| 3.3 | Bundle size | Performance | S | Low | Open |
+| 3.3 | Bundle size | Performance | S | Low | ✅ Done — libraries in cacheable chunks; Dataset Explorer and sql-formatter load on demand (no size warning) |
 | 4.1 | Export results (CSV / JSON) | Feature | S | — | ✅ Done ([FIX_SET_4](FIX_SET_4.md)) |
 | 4.2 | Query history | Feature | S | — | ✅ Done ([FIX_SET_4](FIX_SET_4.md)) |
 | 4.3 | Saved queries and snippets | Feature | M | — | ✖ Not planned (2026-12-06) |
@@ -43,9 +43,9 @@ tests and CI in place; the remaining features are not planned. What is left is l
 | 5.1 | Tests | Engineering | M | Medium | ✅ Done — `npm test` in backend (fake Adobe + fake Postgres) and frontend |
 | 5.2 | CI | Engineering | S | Medium | ✅ Done — `.github/workflows/ci.yml` (tests, lint, build) |
 | 5.3 | Split large files | Engineering | M | Medium | Open — `server.js` and `App.jsx` are ~1,300 lines each |
-| 5.4 | Error-message helper | Engineering | S | Low | ◐ `adobeErrorMessage` exists; older routes still repeat the pattern |
-| 5.5 | Structured logging | Engineering | S | Low | Open |
-| 5.6 | Housekeeping | Engineering | S | Low | ◐ `api/` removed; `backend/package.json` description added; `favicon_old.*`, the Vite template doc, `author` and a LICENSE are open |
+| 5.4 | Error-message helper | Engineering | S | Low | ✅ Done — every route uses `adobeErrorMessage` |
+| 5.5 | Structured logging | Engineering | S | Low | ✅ Done — one JSON line per request (`LOG_REQUESTS`) |
+| 5.6 | Housekeeping | Engineering | S | Low | ✅ Done — unused files removed, package fields filled in, MIT LICENSE added |
 
 Effort: **S** ≈ under half a day, **M** ≈ 1–2 days, **L** ≈ several days.
 
@@ -307,10 +307,12 @@ help debug production issues.
 ## 6. What's left
 
 The original order (quick fixes → hardening → features) has been worked through, and §1.4's
-statement timeout is in (`QUERY_STATEMENT_TIMEOUT`), and §5.1 tests and §5.2 CI are done
-(see the README's *Testing* section). Remaining:
+statement timeout is in (`QUERY_STATEMENT_TIMEOUT`), §5.1 tests and §5.2 CI are done
+(see the README's *Testing* section), and so are §3.3, §5.4, §5.5 and §5.6. Remaining:
 
-1. **Engineering:** §5.3 split large files, §5.4 finish the error helper, §5.5 logging, §3.3 lazy loading, §5.6 housekeeping.
+1. **Engineering:** §5.3 split large files — `server.js` (~1,500 lines) into routes / lib
+   modules, `App.jsx` (~1,300 lines) into connection, console and tab components, and the
+   duplicated `C` style-token object into one shared module.
 
 **Not planned (decided 2026-12-06):** the remaining features — §4.3 saved queries, §4.5 autocomplete,
 §4.6 Direct explorer, §4.11 charts, the rest of §4.13 shortcuts — and the dataset metadata columns in

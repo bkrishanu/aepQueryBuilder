@@ -18,6 +18,39 @@ const app = express()
 app.set('trust proxy', 1)
 app.use(express.json())
 
+// ─── request log ─────────────────────────────────────────────────────────────
+// One JSON line per API request on stdout (Vercel keeps it in the function's
+// logs): method, path, status, duration, the error `code` the route answered
+// with, the sandbox, and whatever the route adds to res.locals.log (query runs
+// add the host, statement count, rows and statuses). Never SQL text, error
+// messages (they can quote data), request bodies or credentials.
+// LOG_REQUESTS=false turns it off.
+const LOG_REQUESTS = !/^(0|false|no|off)$/i.test(process.env.LOG_REQUESTS || '')
+app.use((req, res, next) => {
+  if (!LOG_REQUESTS) return next()
+  const t0 = Date.now()
+  const log = (res.locals.log = {})
+  const json = res.json.bind(res)
+  res.json = (body) => {
+    if (typeof body?.code === 'string') log.code = body.code
+    return json(body)
+  }
+  res.on('close', () => {
+    const sandbox = typeof req.body?.SANDBOX_NAME === 'string' ? req.body.SANDBOX_NAME.slice(0, 100) : undefined
+    console.log(JSON.stringify({
+      t: new Date(t0).toISOString(),
+      method: req.method,
+      path: req.path,
+      status: res.statusCode,
+      ms: Date.now() - t0,
+      ...(sandbox && { sandbox }),
+      ...log,
+      ...(!res.writableFinished && { aborted: true }),
+    }))
+  })
+  next()
+})
+
 // ─── rate limits ─────────────────────────────────────────────────────────────
 // Routes that check credentials are limited per IP, so they can't be used to
 // try stolen API keys or guess database passwords at speed. Counters live in
@@ -140,7 +173,7 @@ app.post('/api/session', credentialCheckLimit(), async (req, res) => {
   try {
     await getAccessToken(creds)
   } catch (err) {
-    const msg = err.response?.data?.error_description || err.response?.data?.error || err.message
+    const msg = adobeErrorMessage(err)
     return res.status(401).json({ error: `Adobe IMS rejected the credentials: ${msg}` })
   }
 
@@ -806,12 +839,26 @@ async function executeQueryRequest(res, statements, signal, getPgConfig, cancelC
       return runStatements(client, statements, signal, send, QUERY_LIMITS, USE_CURSOR && !queryService, cancelRunning)
     }, signal, onConnected)
     await send({ type: 'done', results, duration: Date.now() - t0 })
+    if (res.locals.log) {
+      const count = (status) => results.filter(r => r.status === status).length
+      Object.assign(res.locals.log, {
+        host: pgConfig.host,
+        statements: statements.length,
+        resultSets: results.length,
+        rows: results.reduce((n, r) => n + (typeof r.rowCount === 'number' ? r.rowCount : 0), 0),
+        ...(count('error') && { errors: count('error'), errorCodes: [...new Set(results.map(r => r.code).filter(Boolean))] }),
+        ...(count('cancelled') && { cancelled: count('cancelled') }),
+        ...(results.some(r => r.timedOut) && { timedOut: results.filter(r => r.timedOut).length }),
+        ...(results.some(r => r.truncated) && { truncated: true }),
+      })
+    }
   } catch (err) {
+    if (res.locals.log) res.locals.log.runError = err.cancelled ? 'cancelled' : err.code || err.response?.status || 'failed'
     if (!(signal.aborted || err.cancelled)) {
       send({
         type: 'error',
         // a refused connection is an AggregateError (one per address tried) with an empty message
-        error: err.response?.data?.title || err.response?.data?.message || err.message || err.errors?.[0]?.message || err.code || String(err),
+        error: adobeErrorMessage(err),
         httpStatus: err.response?.status || err.status || errorHttpStatus(err),
       })
     }
@@ -898,11 +945,16 @@ app.post('/api/sandboxes', requireSession, async (req, res) => {
   }
 })
 
-/** Readable message from an Adobe API (axios) error. */
+/**
+ * Readable message from any error the routes catch: an Adobe API (axios) error
+ * body (title, message, or IMS's error_description / error), else the error's
+ * own message. A refused connection is an AggregateError (one per address
+ * tried) with an empty message, so its first inner error is used.
+ */
 function adobeErrorMessage(err) {
-  const d = err.response?.data
+  const d = err?.response?.data
   const fromBody = [d?.title, d?.message, d?.error_description, d?.error].find(v => typeof v === 'string' && v.trim())
-  return fromBody || err.message || String(err)
+  return fromBody || err?.message || err?.errors?.[0]?.message || err?.code || String(err)
 }
 
 /** First sentence of a message, without its closing full stop. */
@@ -958,7 +1010,7 @@ app.post('/api/connect', requireSession, async (req, res) => {
 
     res.json({ host, port, dbName, username })
   } catch (err) {
-    const msg = err.response?.data?.title || err.response?.data?.message || err.message
+    const msg = adobeErrorMessage(err)
     res.status(500).json({ error: msg })
   }
 })
@@ -1085,7 +1137,7 @@ app.post('/api/query/cancel', async (req, res) => {
       res.on('close', () => { gone = true })
       return await cancelViaQueryApi(session.c, t.sandbox, statement, startedAt, () => gone)
     } catch (err) {
-      return { cancelled: false, error: err.response?.data?.title || err.response?.data?.message || err.message, status: err.response?.status }
+      return { cancelled: false, error: adobeErrorMessage(err), status: err.response?.status }
     }
   }
   const [sent, api] = await Promise.all([
@@ -1140,7 +1192,7 @@ app.post('/api/connect/direct', credentialCheckLimit(), async (req, res) => {
     await assertDirectTarget(c.host, c.port)
     await withPgClient({ host: c.host, port: c.port, database: c.dbName, user: c.user, password: c.password }, () => {})
   } catch (err) {
-    return res.status(err.status || 500).json({ error: err.message || err.errors?.[0]?.message || err.code || String(err) })
+    return res.status(err.status || 500).json({ error: adobeErrorMessage(err) })
   }
   const exp = Date.now() + DIRECT_TTL_MS
   const token = seal({ c, exp }, DIRECT_AAD)
@@ -1271,7 +1323,7 @@ async function fetchMergePolicies(ids, ctx) {
         )
         out[id] = { name: r.data?.name || id, default: r.data?.default === true, isActiveOnEdge: r.data?.isActiveOnEdge === true }
       } catch (err) {
-        out[id] = { error: err.response?.data?.title || err.response?.data?.message || err.message }
+        out[id] = { error: adobeErrorMessage(err) }
       }
     }
   }
@@ -1359,7 +1411,7 @@ app.post('/api/datasets', requireSession, async (req, res) => {
   try {
     token = await getAccessToken({ API_KEY, CLIENT_SECRET, SCOPES })
   } catch (err) {
-    const msg = err.response?.data?.error_description || err.response?.data?.message || err.message
+    const msg = adobeErrorMessage(err)
     return res.status(500).json({ error: msg })
   }
 
@@ -1409,7 +1461,7 @@ app.post('/api/datasets', requireSession, async (req, res) => {
     }
     send({ type: 'done', scanned: seen.size, total })
   } catch (err) {
-    const msg = err.response?.data?.title || err.response?.data?.message || err.message
+    const msg = adobeErrorMessage(err)
     send({ type: 'error', error: msg })
   }
   res.end()
@@ -1437,7 +1489,7 @@ app.post('/api/schema', requireSession, async (req, res) => {
     )
     res.json({ schemaId, title: r.data?.title || '', fields: extractFields(r.data?.properties) })
   } catch (err) {
-    const msg = err.response?.data?.title || err.response?.data?.message || err.message
+    const msg = adobeErrorMessage(err)
     res.status(err.response?.status === 404 ? 404 : 500).json({ error: msg })
   }
 })

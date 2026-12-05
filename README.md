@@ -104,6 +104,7 @@ node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
 | `QUERY_CURSOR_BATCH_SIZE` | `500` | Rows read from the database per cursor fetch |
 | `QUERY_USE_CURSOR` | `true` | `false` streams every statement over the simple query protocol instead of a cursor (Query Service never uses cursors) |
 | `QUERY_STATEMENT_TIMEOUT` | `240` | Seconds a statement may run before it is stopped and reported as *timed out*; the run continues with the next statement. `0` turns it off. Keep it below the host's function time limit. On plain PostgreSQL the statement is cancelled; on Query Service, which ignores cancels, the connection is closed, so the query may still finish on the server |
+| `LOG_REQUESTS` | `true` | One JSON line per API request on stdout (Vercel: the function's logs): method, path, status, duration, error code, sandbox, and for query runs the host, statement / row counts and SQL error codes. Never SQL text, error messages, request bodies or credentials. `false` turns it off |
 | `DIRECT_ALLOWED_HOSTS` | `*.platform-query.adobe.io` | Comma-separated hosts Direct Connection may reach. `*.example.com` matches subdomains; `*` allows any host |
 | `DIRECT_ALLOWED_PORTS` | `80,5432` | Ports Direct Connection may use |
 | `DIRECT_ALLOW_PRIVATE` | `false` | `true` lets Direct Connection reach private / loopback addresses (e.g. `localhost` Postgres in development). Never set it on a public deployment |
@@ -539,7 +540,7 @@ aepQueryBuilder/
 │   │   └── index.css            Tailwind entry, theme tokens + dark palette, scrollbars, animations
 │   ├── test/                    Unit tests (node --test)
 │   ├── public/                  Logo and favicons
-│   └── vite.config.js           Vite + Tailwind + /api dev proxy
+│   └── vite.config.js           Vite + Tailwind + /api dev proxy; libraries split into cacheable chunks
 ├── backend/
 │   ├── server.js                Express app — every API route
 │   ├── test/                    API tests with fake Adobe APIs and a fake PostgreSQL server
@@ -567,7 +568,6 @@ aepQueryBuilder/
 | [FIX_SET_3.md](docs/FIX_SET_3.md) | JSON cell rendering and viewer, TSV copy quoting, isExecuting() ref, shared default port, SQL error codes and editor highlighting |
 | [FIX_SET_4.md](docs/FIX_SET_4.md) | Export, query history, persistent / renamable tabs, result-grid exploration, Explain, connection profiles, themes, session countdown |
 | [IMPROVEMENTS.md](docs/IMPROVEMENTS.md) | Codebase review: bugs, security, performance and feature ideas, with the current status of each and what's left |
-| [frontend-vite-template.md](docs/frontend-vite-template.md) | Original Vite + React template notes |
 
 ---
 
@@ -598,3 +598,9 @@ aepQueryBuilder/
 | Dataset Explorer is just a thin strip | It's collapsed — click the strip (or the header arrow on small screens) to expand it |
 | `+` tab button missing | Maximum of 10 tabs — close one first |
 | Vercel: *GitHub user not found* | The commit's author email isn't on your GitHub account — fix `git config user.email` and push a new commit |
+
+---
+
+## License
+
+[MIT](LICENSE)

@@ -6,7 +6,6 @@ import { Prec, StateField, StateEffect } from '@codemirror/state'
 import { syntaxHighlighting } from '@codemirror/language'
 import { oneDarkHighlightStyle } from '@codemirror/theme-one-dark'
 import { resolveStatements, splitStatements } from './sqlStatements.js'
-import { formatSql } from './sqlFormat.js'
 
 // ─── DBeaver-inspired light theme (white background) ─────────────────────────
 // Colour mapping mirrors DBeaver's SQL syntax on a white editor background:
@@ -193,8 +192,9 @@ const runKeymap = (handlersRef) => {
  * Formats the selection, or the whole document when nothing is selected, as one
  * undoable edit. The formatted selection stays selected, so Run still runs it.
  * Returns 'selection' | 'document' | 'unchanged' | 'empty'; throws (see formatSql).
+ * `formatSql` comes from sqlFormat.js, which is loaded on first use (loadSqlFormat).
  */
-function formatInView(view) {
+function formatInView(view, formatSql) {
   const { from, to } = view.state.selection.main
   const whole = from === to
   const start = whole ? 0 : from
@@ -306,9 +306,9 @@ const SqlEditor = forwardRef(function SqlEditor({ value, onChange, placeholder, 
       return resolveStatements(view.state.doc.toString(), from, to)
     },
     /** See formatInView; null when the editor isn't mounted. */
-    format() {
+    format(formatSql) {
       const view = cmRef.current?.view
-      return view ? formatInView(view) : null
+      return view ? formatInView(view, formatSql) : null
     },
   }))
 

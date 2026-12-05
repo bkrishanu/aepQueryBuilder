@@ -19,6 +19,7 @@ before(async () => {
     QUERY_USE_CURSOR: 'false',
     QUERY_MAX_ROWS: '3',
     QUERY_STATEMENT_TIMEOUT: '1',
+    LOG_REQUESTS: 'true',
   })
   creds = { host: '127.0.0.1', port: String(pg.port), dbName: 'db', user: 'tester', password: 'pg-password-123' }
 })
@@ -52,6 +53,34 @@ pgTest('a rejected login returns an error and no cookie', {}, async () => {
 pgTest('missing fields are rejected before connecting', {}, async () => {
   const r = await api.request('POST', '/connect/direct', { ...creds, dbName: '' })
   assert.equal(r.status, 400)
+})
+
+pgTest('each request logs one JSON line without SQL, passwords or error text', {}, async () => {
+  const lines = []
+  const log = console.log
+  console.log = (line) => lines.push(String(line))
+  try {
+    await api.request('POST', '/connect/direct', creds)
+    await api.query('/query/direct', { queries: ["select 'private literal' as x", 'selec error'] })
+    await new Promise(r => setTimeout(r, 50)) // the line is written when the response closes
+  } finally {
+    console.log = log
+  }
+  const entries = lines.map(l => JSON.parse(l))
+  const connect = entries.find(e => e.path === '/api/connect/direct')
+  assert.equal(connect.status, 200)
+  const run = entries.find(e => e.path === '/api/query/direct')
+  assert.equal(run.method, 'POST')
+  assert.equal(run.status, 200)
+  assert.equal(run.host, '127.0.0.1')
+  assert.equal(run.statements, 2)
+  assert.equal(run.rows, 1)
+  assert.equal(run.errors, 1)
+  assert.deepEqual(run.errorCodes, ['42601'])
+  assert.equal(typeof run.ms, 'number')
+  for (const leak of [creds.password, 'private literal', 'syntax error', 'selec']) {
+    assert.ok(!lines.some(l => l.includes(leak)), `log contains "${leak}"`)
+  }
 })
 
 pgTest('a query streams columns and rows', {}, async () => {

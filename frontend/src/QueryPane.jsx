@@ -13,7 +13,12 @@ import { ResultsTable, FilterBar, ColumnFilterPopover, ColumnPickerPopover } fro
 import { useResultView } from './resultView.js'
 import { cellText, jsonValue, prettyValue, tsvField, toCSV, toJSON, downloadFile, exportFileName } from './cellValues.js'
 import { splitStatements, RUN_SHORTCUT, isQsCancellable, isQueryServiceTarget } from './sqlStatements.js'
-import { formatSql } from './sqlFormat.js'
+// sql-formatter is only needed once someone formats, so it is loaded on first use
+let sqlFormatModule = null
+const loadSqlFormat = () => (sqlFormatModule ??= import('./sqlFormat.js').catch(err => {
+  sqlFormatModule = null // let a later click retry (e.g. after a network blip)
+  throw err
+}))
 
 // ─── shared design tokens (keep in sync with App.jsx C object) ───────────────
 const C = {
@@ -354,10 +359,17 @@ const QueryPane = forwardRef(function QueryPane({
 
   // Format SQL button / Ctrl+Shift+F: the selection, else the whole editor.
   // Only layout and keyword case change (see sqlFormat.js); Ctrl+Z undoes it.
-  const format = () => {
+  const format = async () => {
     let outcome
+    let formatSql
     try {
-      outcome = editorRef.current?.format()
+      ({ formatSql } = await loadSqlFormat())
+    } catch {
+      addLog('error', 'Could not load the SQL formatter — check your connection and try again.')
+      return
+    }
+    try {
+      outcome = editorRef.current?.format(formatSql)
       if (outcome == null) {
         // Results sub-tab is showing, so the editor isn't mounted: format the text itself
         if (!query.trim()) outcome = 'empty'
