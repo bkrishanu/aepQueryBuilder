@@ -78,6 +78,11 @@ test('no CORS headers are sent to other origins', async () => {
   assert.equal(res.headers.get('access-control-allow-origin'), null)
 })
 
+test('/api/config reports in-memory rate limits when no shared store is set', async () => {
+  const r = await api.request('GET', '/config')
+  assert.equal(r.data.rateLimitStore, 'memory')
+})
+
 test('API answers carry nosniff, no-framing and no-store headers', async () => {
   const res = await fetch(`${api.base}/config`)
   assert.equal(res.headers.get('x-content-type-options'), 'nosniff')

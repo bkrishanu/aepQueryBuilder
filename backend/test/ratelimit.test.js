@@ -60,6 +60,11 @@ after(() => redis.close())
 
 const attempt = () => api.request('POST', '/connect/direct', { host: 'blocked.example.org', port: '5432', dbName: 'd', user: 'u', password: 'p' })
 
+test('/api/config reports the shared store', async () => {
+  const r = await api.request('GET', '/config')
+  assert.equal(r.data.rateLimitStore, 'shared')
+})
+
 test('attempts are counted in the shared store, with the window set once', async () => {
   const r = await attempt()
   assert.equal(r.status, 403, r.text)

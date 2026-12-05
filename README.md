@@ -471,7 +471,7 @@ Without a valid cookie these return `401 { "code": "SESSION_REQUIRED" }`.
 | `POST` | `/api/query/direct` | `queries` (array) or `query` — credentials come from the cookie | NDJSON stream — see [Query results](#query-results). Without a valid cookie: `401 { "code": "DIRECT_SESSION_REQUIRED" }` |
 | `GET` | `/api/connect/direct` | — | The connection in the `aep_direct` cookie, `{ host, port, dbName, user, expiresAt }` (never the password), or `401 DIRECT_SESSION_REQUIRED`. Used to restore the connection after a reload |
 | `DELETE` | `/api/connect/direct` | — | Clears the `aep_direct` cookie (`204`) |
-| `GET` | `/api/config` | — | `{ defaultPort, limits: { maxRows, pageSize, batchSize, statementTimeoutMs, runTimeoutMs } }` |
+| `GET` | `/api/config` | — | `{ defaultPort, limits: { maxRows, pageSize, batchSize, statementTimeoutMs, runTimeoutMs }, rateLimitStore }` — `rateLimitStore` is `shared` when the Redis store is configured, else `memory` |
 | `POST` | `/api/query/cancel` | `token` (from `started`), `statement`, `startedAt` (from `statement`) | Postgres CancelRequest, plus a Query Service API cancel in AEP mode; `{ sent, api }` |
 
 ### Query results

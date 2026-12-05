@@ -86,6 +86,10 @@ export default function App() {
   const [historyCache, setHistoryCache]   = useState({ target: null, list: [] }) // stored history of one target
   const [sessionWarning, setSessionWarning] = useState(false)
   const renewingRef                       = useRef(false)   // next config upload renews the session
+  // The Direct Disconnect request (clears the aep_direct cookie) still in flight.
+  // A new Connect waits for it: otherwise its answer could arrive after the new
+  // connection's and clear the cookie that connection just set.
+  const disconnectingRef                  = useRef(null)
   const [profiles, setProfilesState]      = useState(loadProfiles)
 
   // Dataset Explorer collapse — only offered while connected (AEP mode)
@@ -330,6 +334,7 @@ export default function App() {
         host: directHost, port: directPort, dbName: directDb, user: directUser,
       }))
       try {
+        await disconnectingRef.current
         const res = await api.post('/connect/direct', {
           host: directHost, port: directPort, dbName: directDb,
           user: directUser, password: directPwd,
@@ -373,7 +378,12 @@ export default function App() {
   const handleDisconnect = () => {
     cancelAllQueries()
     setConnStatus('idle')
-    if (connMode === 'direct') api.delete('/connect/direct').catch(() => { /* cookie may already be gone */ })
+    if (connMode === 'direct') {
+      const pending = api.delete('/connect/direct')
+        .catch(() => { /* cookie may already be gone */ })
+        .finally(() => { if (disconnectingRef.current === pending) disconnectingRef.current = null })
+      disconnectingRef.current = pending
+    }
     const label = connMode === 'direct'
       ? `${directHost}/${directDb}`
       : `sandbox "${selectedSandbox}"`

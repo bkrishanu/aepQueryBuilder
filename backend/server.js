@@ -2,6 +2,7 @@ require('dotenv').config({ quiet: true })
 const express = require('express')
 const { requestLog, apiHeaders } = require('./lib/middleware')
 const { DEFAULT_PG_PORT, QUERY_LIMITS } = require('./lib/pg')
+const { SHARED: SHARED_RATE_LIMITS } = require('./lib/rateLimitStore')
 
 // Layout:
 //   lib/env.js           settings from environment variables
@@ -29,11 +30,12 @@ app.use(requestLog)
 app.use(apiHeaders)
 
 /**
- * GET /api/config → { defaultPort, limits: { maxRows, pageSize, batchSize, statementTimeoutMs } }
+ * GET /api/config → { defaultPort, limits: { maxRows, pageSize, batchSize, statementTimeoutMs, runTimeoutMs },
+ *                     rateLimitStore: 'shared' | 'memory' }
  * Non-secret settings the UI needs so it never hard-codes its own copies.
  */
 app.get('/api/config', (req, res) => {
-  res.json({ defaultPort: DEFAULT_PG_PORT, limits: QUERY_LIMITS })
+  res.json({ defaultPort: DEFAULT_PG_PORT, limits: QUERY_LIMITS, rateLimitStore: SHARED_RATE_LIMITS ? 'shared' : 'memory' })
 })
 
 app.use(require('./routes/session'))
