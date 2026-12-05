@@ -994,7 +994,7 @@ function Pager({ first, shown, total, fetched = total, page, pageCount, truncate
   )
 }
 
-function ErrorPanel({ title, message, code, hint, action, tone = 'error' }) {
+export function ErrorPanel({ title, message, code, hint, action, tone = 'error' }) {
   const warn = tone === 'warn'
   return (
     <div role="alert" className={`rounded-lg border px-4 py-3 text-sm ${warn ? 'border-amber-200 bg-amber-50/70' : 'border-rose-200 bg-rose-50/70'}`}>

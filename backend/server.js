@@ -684,7 +684,9 @@ async function executeQueryRequest(res, statements, signal, getPgConfig, cancelC
 /**
  * POST /api/sandboxes
  * Body: {} — credentials come from the session cookie
- * Returns: { sandboxes: [{name, title}], tenant }
+ * Returns: { sandboxes: [{name, title}], tenant, tenantError? }
+ * A credential Adobe won't let list sandboxes gets 403 { code: SANDBOX_PERMISSION, error, hint };
+ * tenantError says why the tenant (best-effort) could not be read.
  */
 app.post('/api/sandboxes', requireSession, async (req, res) => {
   const { API_KEY, CLIENT_SECRET, SCOPES, IMS_ORG } = req.body
@@ -692,18 +694,33 @@ app.post('/api/sandboxes', requireSession, async (req, res) => {
     const token = await getAccessToken({ API_KEY, CLIENT_SECRET, SCOPES })
 
     // List all sandboxes (x-sandbox-name header uses prod as default)
-    const sbRes = await axios.get(
-      'https://platform.adobe.io/data/foundation/sandbox-management/sandboxes',
-      {
-        headers: {
-          Accept: 'application/json',
-          Authorization: `Bearer ${token}`,
-          'x-api-key': API_KEY,
-          'x-gw-ims-org-id': IMS_ORG,
-          'x-sandbox-name': 'prod',
-        },
+    let sbRes
+    try {
+      sbRes = await axios.get(
+        'https://platform.adobe.io/data/foundation/sandbox-management/sandboxes',
+        {
+          headers: {
+            Accept: 'application/json',
+            Authorization: `Bearer ${token}`,
+            'x-api-key': API_KEY,
+            'x-gw-ims-org-id': IMS_ORG,
+            'x-sandbox-name': 'prod',
+          },
+        }
+      )
+    } catch (err) {
+      const status = err.response?.status
+      if (status === 401 || status === 403) {
+        // Never pass Adobe's 401 through: the client reads a 401 as an expired session.
+        return res.status(403).json({
+          code: 'SANDBOX_PERMISSION',
+          // Adobe's own follow-up ("Contact your administrator…") is dropped in favour of the hint
+          error: `This API credential is not allowed to list sandboxes\n[Adobe returned ${status}: ${firstSentence(adobeErrorMessage(err))}]`,
+          hint: 'In Adobe Admin Console, add the Sandbox Administration › View Sandboxes permission to the product profile assigned to this credential, then load again.',
+        })
       }
-    )
+      throw err
+    }
 
     const sandboxes = (sbRes.data.sandboxes || []).map(s => ({
       name: s.name,
@@ -712,6 +729,7 @@ app.post('/api/sandboxes', requireSession, async (req, res) => {
 
     // Get tenant from connection params (using prod sandbox)
     let tenant = ''
+    let tenantError
     try {
       const cpRes = await axios.get(
         'https://platform.adobe.io/data/foundation/query/connection_parameters',
@@ -725,16 +743,32 @@ app.post('/api/sandboxes', requireSession, async (req, res) => {
         }
       )
       tenant = tenantFromHost(cpRes.data.host)
-    } catch {
-      // tenant derivation is best-effort
+      if (!tenant) tenantError = 'Query Service returned no recognisable host.'
+    } catch (err) {
+      // tenant derivation is best-effort: report why, but still return the sandboxes
+      const status = err.response?.status
+      tenantError = status === 401 || status === 403
+        ? `no Query Service access in the prod sandbox (Adobe returned ${status}: ${adobeErrorMessage(err)})`
+        : adobeErrorMessage(err)
     }
 
-    res.json({ sandboxes, tenant })
+    res.json({ sandboxes, tenant, ...(tenantError && { tenantError }) })
   } catch (err) {
-    const msg = err.response?.data?.title || err.response?.data?.message || err.message
-    res.status(500).json({ error: msg })
+    res.status(err.response ? 502 : 500).json({ error: adobeErrorMessage(err) })
   }
 })
+
+/** Readable message from an Adobe API (axios) error. */
+function adobeErrorMessage(err) {
+  const d = err.response?.data
+  const fromBody = [d?.title, d?.message, d?.error_description, d?.error].find(v => typeof v === 'string' && v.trim())
+  return fromBody || err.message || String(err)
+}
+
+/** First sentence of a message, without its closing full stop. */
+function firstSentence(msg) {
+  return String(msg).trim().split(/(?<=\.)\s+/)[0].replace(/\.$/, '')
+}
 
 /**
  * POST /api/connect

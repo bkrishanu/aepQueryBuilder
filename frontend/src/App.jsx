@@ -3,8 +3,8 @@ import {
   SlidersHorizontal, Upload, ShieldCheck, Layers, Plug, Unplug, ChevronDown,
   SquareTerminal, Plus, X, Play, Square, Eraser, History, ListTree,
 } from 'lucide-react'
-import api, { SESSION_EXPIRED, getServerConfig, notifySessionExpired } from './api.js'
-import QueryPane from './QueryPane.jsx'
+import api, { SESSION_EXPIRED, getServerConfig, notifySessionExpired, isSessionError } from './api.js'
+import QueryPane, { ErrorPanel } from './QueryPane.jsx'
 import DatasetExplorer from './DatasetExplorer.jsx'
 import Btn, { IconBtn } from './Button.jsx'
 import { isRunShortcut, RUN_SHORTCUT, RUN_SHORTCUT_ARIA } from './sqlStatements.js'
@@ -266,6 +266,9 @@ export default function App() {
   const [explorerCollapsed, setExplorerCollapsed] = useState(false)
 
   const [loadingSandboxes, setLoadingSandboxes] = useState(false)
+  // Result of the last Load Sandboxes that needs the user's attention, shown in an
+  // ErrorPanel: { tone: 'error' | 'warn', title, message, hint? }
+  const [sandboxNotice, setSandboxNotice] = useState(null)
   const [connecting, setConnecting]       = useState(false)
 
   const [logs, setLogs]                   = useState([])
@@ -311,6 +314,7 @@ export default function App() {
     setTenant('')
     setSandboxes([])
     setSelectedSandbox('')
+    setSandboxNotice(null)
     if (connMode === 'aep') setConnStatus('idle')
   }
 
@@ -382,14 +386,37 @@ export default function App() {
   const handleLoadSandboxes = async () => {
     if (!session) { addLog('error', 'Upload a config file first.'); return }
     setLoadingSandboxes(true)
+    setSandboxNotice(null)
     addLog('info', 'Fetching sandboxes…')
     try {
       const res = await api.post('/sandboxes', {})
-      setSandboxes(res.data.sandboxes)
+      const list = res.data.sandboxes || []
+      const warnings = []
+      setSandboxes(list)
       setTenant(res.data.tenant || '')
-      addLog('info', `${res.data.sandboxes.length} sandbox(es) loaded. Tenant: ${res.data.tenant}`)
+      if (list.length === 0) {
+        warnings.push('No sandboxes were returned. The credential may not have access to any sandbox — check its product profile in Adobe Admin Console.')
+        addLog('warn', 'Load sandboxes returned no sandboxes.')
+      } else {
+        addLog('info', `${list.length} sandbox(es) loaded.`)
+      }
+      if (res.data.tenant) {
+        addLog('info', `Tenant: ${res.data.tenant}`)
+      } else {
+        const why = res.data.tenantError || 'no reason given'
+        warnings.push(`Tenant could not be determined: ${why}. You can still pick a sandbox and connect.`)
+        addLog('warn', `Tenant could not be determined: ${why}`)
+      }
+      if (warnings.length) {
+        setSandboxNotice({ tone: 'warn', title: 'Sandboxes loaded with warnings', message: warnings.join('\n') })
+      }
     } catch (err) {
-      addLog('error', `Load sandboxes failed: ${err.response?.data?.error || err.message}`)
+      // the session-expired case is announced by the api interceptor
+      if (isSessionError(err.response?.status, err.response?.data)) return
+      const msg = err.response?.data?.error || err.message
+      const hint = err.response?.data?.hint
+      setSandboxNotice({ tone: 'error', title: 'Could not load sandboxes', message: msg, hint })
+      addLog('error', `Load sandboxes failed: ${msg.replace(/\s*\n\s*/g, ' ')}${hint ? ` ${hint}` : ''}`)
     } finally {
       setLoadingSandboxes(false)
     }
@@ -852,6 +879,15 @@ export default function App() {
                   </Btn>
                   <div className="hidden lg:block h-5 mt-1.5" />
                 </div>
+
+                {sandboxNotice && (
+                  <div className="col-span-12">
+                    <ErrorPanel
+                      {...sandboxNotice}
+                      action={<IconBtn size="sm" variant="ghost" icon={X} label="Dismiss" onClick={() => setSandboxNotice(null)} />}
+                    />
+                  </div>
+                )}
               </div>
 
               <div className={`border-t ${C.divider} my-4`} />
