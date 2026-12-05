@@ -3,8 +3,7 @@
 Last review: 2026-12-06, after the open-item fixes
 (see [IMPROVEMENTS.md §6.2](IMPROVEMENTS.md#62-open-item-fixes-2026-12-06)).
 
-No open bugs or security issues. Two checks are due after the next push, one setting
-needs to be switched on in Vercel, and two small items are left.
+No open bugs or security issues; two small items are left. The fixes were deployed in `6082d4b` and checked on the live site.
 
 | # | Item | Kind | Effort | Status |
 |---|------|------|--------|--------|
@@ -14,9 +13,9 @@ needs to be switched on in Vercel, and two small items are left.
 | 4 | A failed Cancel can show other people's SQL in the console | Privacy | S | **Done** |
 | 5 | A copied session cookie keeps working until it expires | Security | M | **Done** |
 | 6 | Very large runs can hold many rows in browser memory | Robustness | S | **Done** |
-| 7 | The browser tests aren't in CI | Testing | M | **Done** — check the first CI run |
-| 8 | Vercel deploys even when CI fails | Process | S | **Needs a setting in Vercel** |
-| 9 | Check `/api/*` still works on the first deployment without `backend/vercel.json` | Deployment | — | Check after the next push |
+| 7 | The browser tests aren't in CI | Testing | M | **Done** — passing on GitHub |
+| 8 | Vercel deploys even when CI fails | Process | S | **Done** — Deployment Checks |
+| 9 | Check `/api/*` still works on the first deployment without `backend/vercel.json` | Deployment | — | **Done** |
 | 10 | Ending sessions adds one Redis call per API request | Performance (trade-off) | — | Accepted |
 | 11 | Frontend lint warnings in older code | Code quality | S | Open — optional |
 
@@ -84,28 +83,28 @@ checks cover:
 - Connect right after Disconnect on a slow network
 - the app refusing to load inside another site's frame
 
-CI runs it as the *Browser test* job. It passes locally (Edge on Windows). **Check:** the
-first run on GitHub's runner, which uses its preinstalled Chrome with `--no-sandbox`.
-
----
-
-## Still open
+CI runs it as the *Browser test* job; it passes locally (Edge on Windows) and on GitHub's
+runner (preinstalled Chrome, `--no-sandbox`).
 
 ### 8. Deploys don't wait for CI
 
-This is a Vercel project setting and can't be made from the repository. **To do:**
-Vercel → Project → Settings → **Deployment Checks** → add the GitHub checks
-*Backend lint and tests*, *Frontend lint, tests and build* and *Browser test*.
+Resolved in Vercel → Project → Settings → **Deployment Checks**: *Backend lint and tests*,
+*Frontend lint, tests and build* and *Browser test* are required for production. Vercel
+still builds every push, but promotes it to production only once those checks pass.
 
-Vercel then still builds every push, but promotes it to production only once those checks
-pass. The README's deployment steps include this.
+The README's deployment steps include this setting.
 
 ### 9. First deployment without `backend/vercel.json`
 
 The legacy file (`builds` with `@vercel/node`, and a catch-all route) is gone. The root
-`vercel.json` already defines the backend service and its entry point, so nothing should
-change. **Check after the next push:** `GET /api/config` answers, and a sign-in and a query
-work on the live site.
+`vercel.json` defines the backend service and its entry point. Checked on the live site after
+the deploy: `GET /api/config` answers, and the full live API check (AEP sign-in, sandboxes,
+queries, Explain, Dataset Explorer, Direct Connection, policy blocks) and the browser test pass.
+A copy of the session cookie is refused after Forget, after signing in again and after Disconnect.
+
+---
+
+## Still open
 
 ### 10. One Redis call per API request
 
