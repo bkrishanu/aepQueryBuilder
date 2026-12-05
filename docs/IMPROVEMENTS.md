@@ -14,7 +14,7 @@ are done — what is left is listed in [§6](#6-whats-left).
 | 1.1 | Postgres client leaks when a query fails | Bug | S | High | ✅ Done ([FIX_SET_1](FIX_SET_1.md)) |
 | 1.2 | Duplicate column names collapse in results | Bug | S | High | ✅ Done ([FIX_SET_2](FIX_SET_2.md)) |
 | 1.3 | Multi-statement input crashes the query route | Bug | S | High | ✅ Done ([FIX_SET_1](FIX_SET_1.md)) |
-| 1.4 | Unbounded result size; no statement timeout | Robustness | S | High | ◐ Row cap (`QUERY_MAX_ROWS`) and Cancel done; **no statement timeout yet** |
+| 1.4 | Unbounded result size; no statement timeout | Robustness | S | High | ✅ Done — row cap (`QUERY_MAX_ROWS`), Cancel, and `QUERY_STATEMENT_TIMEOUT` (240 s default) |
 | 1.5 | Smaller issues (`[object Object]`, TSV, stale `isExecuting`, default port, SQL errors as 500) | Bug | S | Medium | ✅ Done ([FIX_SET_3](FIX_SET_3.md)) |
 | 2.1 | Direct endpoints are an open proxy (SSRF) | Security | M | High | ✅ Done — host/port allow-list plus private-address check |
 | 2.2 | Legacy `api/` functions accept secrets in the body | Security / cleanup | S | High | ✅ Done — `api/` deleted |
@@ -27,17 +27,17 @@ are done — what is left is listed in [§6](#6-whats-left).
 | 3.3 | Bundle size | Performance | S | Low | Open |
 | 4.1 | Export results (CSV / JSON) | Feature | S | — | ✅ Done ([FIX_SET_4](FIX_SET_4.md)) |
 | 4.2 | Query history | Feature | S | — | ✅ Done ([FIX_SET_4](FIX_SET_4.md)) |
-| 4.3 | Saved queries and snippets | Feature | M | — | Open |
+| 4.3 | Saved queries and snippets | Feature | M | — | ✖ Not planned (2026-12-06) |
 | 4.4 | Cancel a running query | Feature | M | — | ✅ Done ([FIX_SET_1](FIX_SET_1.md)) |
-| 4.5 | Schema-aware autocomplete | Feature | M | — | Open |
-| 4.6 | Dataset Explorer for Direct Connection | Feature | M–L | — | Open — analysis in [DBExploreOptions.md](DBExploreOptions.md) |
+| 4.5 | Schema-aware autocomplete | Feature | M | — | ✖ Not planned (2026-12-06) |
+| 4.6 | Dataset Explorer for Direct Connection | Feature | M–L | — | ✖ Not planned (2026-12-06) — analysis kept in [DBExploreOptions.md](DBExploreOptions.md) |
 | 4.7 | Persist editor panes | Feature | S | — | ✅ Done ([FIX_SET_4](FIX_SET_4.md)); up to 10 tabs |
 | 4.8 | Result grid usability | Feature | M | — | ✅ Done ([FIX_SET_4](FIX_SET_4.md)) |
 | 4.9 | Multiple result sets | Feature | S | — | ✅ Done ([FIX_SET_1](FIX_SET_1.md)) |
 | 4.10 | Explain plan | Feature | S | — | ✅ Done ([FIX_SET_4](FIX_SET_4.md)) |
-| 4.11 | Quick charts | Feature | M | — | Open |
+| 4.11 | Quick charts | Feature | M | — | ✖ Not planned (2026-12-06) |
 | 4.12 | Connection profiles | Feature | S | — | ✅ Done ([FIX_SET_4](FIX_SET_4.md)) |
-| 4.13 | Keyboard shortcuts and help | Feature | S | — | ◐ Ctrl+Enter (run) and Ctrl+Shift+F (format) done; run all, Ctrl+S, tab switching and a `?` overlay open |
+| 4.13 | Keyboard shortcuts and help | Feature | S | — | ◐ Ctrl+Enter (run) and Ctrl+Shift+F (format) done; the rest (run all, Ctrl+S, tab switching, `?` overlay) not planned |
 | 4.14 | Dark mode | Feature | S–M | — | ✅ Done ([FIX_SET_4](FIX_SET_4.md)) |
 | 4.15 | Session expiry warning | Feature | S | — | ✅ Done ([FIX_SET_4](FIX_SET_4.md)); session is now 1 hour |
 | 5.1 | Tests | Engineering | M | Medium | Open |
@@ -306,10 +306,12 @@ help debug production issues.
 
 ## 6. What's left
 
-The original order (quick fixes → hardening → features) has been worked through. Remaining, in suggested order:
+The original order (quick fixes → hardening → features) has been worked through, and §1.4's
+statement timeout is in (`QUERY_STATEMENT_TIMEOUT`). Remaining, in suggested order:
 
-1. **Hardening:** §1.4 statement timeout, §5.1 tests, §5.2 CI. Production deploys on every push to `master`, so tests in CI are the main safety net still missing.
-2. **Features:** §4.5 autocomplete, §4.3 saved queries and templates, the rest of §4.13 shortcuts, §4.11 charts, §4.6 Direct explorer (run the probes in [DBExploreOptions.md](DBExploreOptions.md) §4.2 first).
-3. **Engineering:** §5.3 split large files, §5.4 finish the error helper, §5.5 logging, §3.3 lazy loading, §5.6 housekeeping.
+1. **Hardening:** §5.1 tests, §5.2 CI. Production deploys on every push to `master`, so tests in CI are the main safety net still missing.
+2. **Engineering:** §5.3 split large files, §5.4 finish the error helper, §5.5 logging, §3.3 lazy loading, §5.6 housekeeping.
 
-Not in this review but also open: the dataset metadata columns in [SYSTEM_DATASET.md](SYSTEM_DATASET.md) §4 (dataset ID, schema name, batch count, dates, type, actions). The explorer is a tree showing name and row count, so these need a design decision first.
+**Not planned (decided 2026-12-06):** the remaining features — §4.3 saved queries, §4.5 autocomplete,
+§4.6 Direct explorer, §4.11 charts, the rest of §4.13 shortcuts — and the dataset metadata columns in
+[SYSTEM_DATASET.md](SYSTEM_DATASET.md) §4. Their write-ups are kept for reference.

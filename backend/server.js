@@ -286,7 +286,23 @@ const QUERY_LIMITS = {
   maxRows:   envInt('QUERY_MAX_ROWS', 10000),
   pageSize:  envInt('QUERY_PAGE_SIZE', 100),
   batchSize: envInt('QUERY_CURSOR_BATCH_SIZE', 500),
+  statementTimeoutMs: statementTimeoutMs(),
 }
+
+/**
+ * QUERY_STATEMENT_TIMEOUT (seconds, default 240; 0 turns it off): a statement
+ * still running after this long is cancelled and reported as timed out, and the
+ * run continues with the next statement. Keep it below the host's function
+ * time limit, so the query is stopped cleanly instead of left running when the
+ * function is killed.
+ */
+function statementTimeoutMs() {
+  const raw = (process.env.QUERY_STATEMENT_TIMEOUT || '').trim()
+  if (raw === '0') return 0
+  return envInt('QUERY_STATEMENT_TIMEOUT', 240) * 1000
+}
+// After a timeout's CancelRequest, how long to wait before dropping the connection.
+const TIMEOUT_GRACE_MS = 10000
 // QUERY_USE_CURSOR=false streams every statement over the simple query protocol
 // instead (Query Service always is — see isQueryServiceHost).
 const USE_CURSOR = !/^(0|false|no|off)$/i.test(process.env.QUERY_USE_CURSOR || '')
@@ -615,13 +631,17 @@ const isQueryServiceHost = (host) => /\.adobe\.io$/i.test(String(host || '').tri
  * as 'cancelled' and the remaining statements as skipped.
  * Rows are read through a cursor when `useCursor`, else streamed over the
  * simple protocol (runStreamed).
+ * A statement running longer than limits.statementTimeoutMs is reported as an
+ * error with timedOut: true and the run continues. It is stopped through
+ * `cancelRunning` (a CancelRequest), and the connection is closed if it is
+ * still running TIMEOUT_GRACE_MS later — at once when there is no cancelRunning.
  * Returns the result summaries, without rows:
  *   [{ statement, index, status: 'success'|'error'|'cancelled'|'skipped', columns, rowCount,
  *      command, duration, truncated?, error?, code?, position?, httpStatus? }]
  * Entry `seq` of the array is the result set the 'columns' / 'rows' messages
  * with that seq belong to.
  */
-async function runStatements(client, statements, signal, emit, limits, useCursor) {
+async function runStatements(client, statements, signal, emit, limits, useCursor, cancelRunning) {
   let lost = false
   client.on('end', () => { lost = true })
   const results = []
@@ -639,6 +659,16 @@ async function runStatements(client, statements, signal, emit, limits, useCursor
       const seq = results.push(entry) - 1
       return { seq, wait: emit({ type: 'columns', seq, index: i, columns }) }
     }
+    // statement timeout: cancel the statement, and drop the connection if the
+    // server ignores the cancel (or, without cancelRunning, drop it at once)
+    let timedOut = false
+    let graceTimer = null
+    const timeoutMs = limits.statementTimeoutMs
+    const timer = timeoutMs > 0 && setTimeout(() => {
+      timedOut = true
+      cancelRunning?.()
+      graceTimer = setTimeout(() => client.end().catch(() => {}), cancelRunning ? TIMEOUT_GRACE_MS : 0)
+    }, timeoutMs)
     try {
       let done = false
       if (useCursor) {
@@ -678,6 +708,16 @@ async function runStatements(client, statements, signal, emit, limits, useCursor
         const info = { statement, index: i, status, duration: Date.now() - t0, columns: [], rowCount: null, command: null, ...pgErrorInfo(err) }
         if (entry && err.opened) Object.assign(entry, info)
         else results.push(info)
+        return info
+      }
+      if (timedOut) {
+        Object.assign(failed('error'), {
+          error: `Statement timed out after ${formatSeconds(timeoutMs)} and was stopped (QUERY_STATEMENT_TIMEOUT).`,
+          code: '57014',
+          httpStatus: 504,
+          timedOut: true,
+        })
+        continue
       }
       if (isUserCancel(err)) {
         // cancelled via /api/query/cancel: report it and run nothing further
@@ -687,9 +727,17 @@ async function runStatements(client, statements, signal, emit, limits, useCursor
         break
       }
       failed('error')
+    } finally {
+      clearTimeout(timer)
+      clearTimeout(graceTimer)
     }
   }
   return results
+}
+
+const formatSeconds = (ms) => {
+  const s = Math.round(ms / 1000)
+  return s % 60 === 0 && s >= 60 ? `${s / 60} min` : `${s} s`
 }
 
 /** SQLSTATE 57014 (query_canceled) that isn't a statement_timeout. */
@@ -749,7 +797,14 @@ async function executeQueryRequest(res, statements, signal, getPgConfig, cancelC
         limits: QUERY_LIMITS,
       })
     }
-    const results = await withPgClient(pgConfig, client => runStatements(client, statements, signal, send, QUERY_LIMITS, USE_CURSOR && !isQueryServiceHost(pgConfig.host)), signal, onConnected)
+    const queryService = isQueryServiceHost(pgConfig.host)
+    const results = await withPgClient(pgConfig, client => {
+      // Query Service ignores CancelRequest, so a timeout there just closes the connection
+      const cancelRunning = !queryService && client.processID != null && client.secretKey != null
+        ? () => sendCancelRequest(pgConfig, client.processID, client.secretKey).catch(() => false)
+        : null
+      return runStatements(client, statements, signal, send, QUERY_LIMITS, USE_CURSOR && !queryService, cancelRunning)
+    }, signal, onConnected)
     await send({ type: 'done', results, duration: Date.now() - t0 })
   } catch (err) {
     if (!(signal.aborted || err.cancelled)) {

@@ -102,6 +102,7 @@ node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
 | `QUERY_PAGE_SIZE` | `100` | Rows per page in the results grid |
 | `QUERY_CURSOR_BATCH_SIZE` | `500` | Rows read from the database per cursor fetch |
 | `QUERY_USE_CURSOR` | `true` | `false` streams every statement over the simple query protocol instead of a cursor (Query Service never uses cursors) |
+| `QUERY_STATEMENT_TIMEOUT` | `240` | Seconds a statement may run before it is stopped and reported as *timed out*; the run continues with the next statement. `0` turns it off. Keep it below the host's function time limit. On plain PostgreSQL the statement is cancelled; on Query Service, which ignores cancels, the connection is closed, so the query may still finish on the server |
 | `DIRECT_ALLOWED_HOSTS` | `*.platform-query.adobe.io` | Comma-separated hosts Direct Connection may reach. `*.example.com` matches subdomains; `*` allows any host |
 | `DIRECT_ALLOWED_PORTS` | `80,5432` | Ports Direct Connection may use |
 | `DIRECT_ALLOW_PRIVATE` | `false` | `true` lets Direct Connection reach private / loopback addresses (e.g. `localhost` Postgres in development). Never set it on a public deployment |
@@ -467,6 +468,7 @@ Rows are arrays rather than objects so columns that share a name (`SELECT w._id,
 ```js
 { statement, index, status: 'success' | 'error' | 'cancelled' | 'skipped', columns, rowCount, command, duration,
   truncated?,                                       // true when QUERY_MAX_ROWS cut the result short
+  timedOut?,                                        // true when QUERY_STATEMENT_TIMEOUT stopped it (status 'error', code 57014, httpStatus 504)
   error?, code?, position?, hint?, httpStatus? }    // error fields only when status !== 'success'
 ```
 
@@ -570,6 +572,7 @@ aepQueryBuilder/
 | Wrong statement runs | Place the cursor inside the statement you want, or select it. End every statement with `;` |
 | Only one of several statements ran | With nothing selected, only the statement under the cursor runs — select all of them to run them in order |
 | A long query won't stop | Click the red **Cancel** icon next to Run (or **Cancel query** in Results); closing the tab or disconnecting also cancels it. On Query Service only `INSERT INTO` and `CREATE TABLE … AS` can be stopped |
+| *Statement timed out after … (QUERY_STATEMENT_TIMEOUT)* | The statement ran longer than `QUERY_STATEMENT_TIMEOUT` (240 s by default). Narrow it with `WHERE` / `LIMIT`, or raise the limit in `backend/.env` (it must stay below the host's function time limit). If a timeout makes the database connection drop, the rest of the run is skipped |
 | *Stopped waiting* after Cancel | The statement was a `SELECT` on Query Service, which can't be cancelled. It finishes on the server; add a `LIMIT` to keep exploratory queries short |
 | *Cancel not confirmed* | The database didn't confirm within 30 seconds, so the query may still be running — check **Queries > Logs** in AEP. The console lists what the Query Service API returned |
 | Cancel doesn't work in Direct mode against Query Service | Query Service ignores the Postgres cancel signal, and Direct mode has no API credentials to cancel through the API — use AEP API mode |
