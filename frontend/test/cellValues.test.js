@@ -56,6 +56,17 @@ test('tsvField quotes values that would break a spreadsheet paste', () => {
   assert.equal(tsvField(null), '')
 })
 
+test('tsvField: copied text that a spreadsheet would run as a formula is neutralized', () => {
+  assert.equal(tsvField('=HYPERLINK("http://x","y")'), `"'=HYPERLINK(""http://x"",""y"")"`)
+  assert.equal(tsvField('@SUM(A1)'), "'@SUM(A1)")
+  assert.equal(tsvField('+1 day'), "'+1 day")
+  assert.equal(tsvField('\t=1+1'), `"'\t=1+1"`)
+  // numbers stay numbers, whether sent as numbers or as text (bigint, numeric)
+  assert.equal(tsvField(-5), '-5')
+  assert.equal(tsvField('-12.5'), '-12.5')
+  assert.equal(tsvField('a=b'), 'a=b')
+})
+
 test('toCSV: BOM, header row, RFC 4180 quoting, CRLF', () => {
   const csv = toCSV(['id', 'note'], [[1, 'a,b'], [2, ' lead'], [3, null], [4, { k: 'v' }]])
   assert.equal(csv, '﻿id,note\r\n1,"a,b"\r\n2," lead"\r\n3,\r\n4,"{""k"":""v""}"\r\n')

@@ -362,7 +362,7 @@ All of this works on the rows already fetched — nothing re-runs the query.
 
 The icons on each result block act on the rows **as displayed** — visible columns only, with the active filters and sort, across every page:
 
-- **Copy** — tab-delimited text with headers; paste straight into Excel or Google Sheets.
+- **Copy** — tab-delimited text with headers; paste straight into Excel or Google Sheets. Text that would run as a formula is prefixed with `'`, as in the CSV download.
 - **Download CSV** — RFC 4180 CSV with a header row (UTF-8 with BOM so Excel opens it correctly). Text that a spreadsheet would run as a formula (starting with `=`, `+`, `-` or `@`) is prefixed with `'`; numbers are unchanged.
 - **Download JSON** — an array of row objects keyed by column name; nested values stay structured.
 
@@ -392,7 +392,7 @@ A terminal-style panel at the bottom records every action with a millisecond tim
 | Brute force | `POST /api/session` and `POST /api/connect/direct` allow 20 attempts per 15 minutes per IP (`429` after that), each with its own counter. Counters are in memory — per function instance on Vercel — unless `RATE_LIMIT_REDIS_URL` / `_TOKEN` point at a shared Redis store, which makes the limit hold across every instance. The store keeps only a hash of the address; if it can't be reached, requests are let through and the error is logged. |
 | Cross-site requests | No CORS headers are sent, so other sites' scripts can't call the API or read its responses; cookies are `SameSite=Strict`. |
 | Page headers | Set by Vercel from `vercel.json`: a **Content-Security-Policy** that allows scripts, styles, fonts and requests from the app's own origin only (no inline scripts) and `frame-ancestors 'none'`, plus `X-Frame-Options: DENY`, so the app can't be framed by another site (clickjacking); `X-Content-Type-Options: nosniff`, a `Referrer-Policy` and a `Permissions-Policy`. API answers also carry `nosniff`, no-framing and `Cache-Control: no-store`. `npm run preview` serves the build with the same headers. |
-| Spreadsheet formulas in exports | **Download CSV** prefixes text starting with `=`, `+`, `-` or `@` with `'`, so query data can't run as a formula when the file is opened in Excel (CSV injection). Plain numbers such as `-5` are left as they are. |
+| Spreadsheet formulas in exports | **Download CSV** and **Copy** prefix text starting with `=`, `+`, `-` or `@` with `'`, so query data can't run as a formula when the file is opened or the rows are pasted into a spreadsheet (CSV injection). Plain numbers such as `-5` are left as they are. |
 | TLS | Connections to Query Service verify its certificate; other hosts only with `PG_TLS_VERIFY=all`. |
 | Expiry and tampering | Sessions expire after 1 hour (checked inside the encrypted payload as well as by the cookie). Modified, expired or malformed cookies are rejected like a missing one, so **Forget** and signing in can always replace them. |
 | Ending a session | Each session cookie carries a random session id. **Forget**, Direct **Disconnect** and signing in again clear the cookie *and* list its id as ended until it would have expired, so a copy of the cookie taken elsewhere stops working too. With the shared Redis store (`RATE_LIMIT_REDIS_URL` / `_TOKEN`) the list holds across every server instance; without it, each instance keeps its own. If the store can't be reached, sessions are let through and the error is logged. |

@@ -114,10 +114,12 @@ export function distinctValues(rows, col, max) {
 /**
  * TSV field that pastes back into a single cell (Excel, Google Sheets): values
  * containing a tab, newline, carriage return or double quote are wrapped in
- * double quotes with inner quotes doubled.
+ * double quotes with inner quotes doubled. A spreadsheet reads pasted text as
+ * if it were typed, so text that would run as a formula is neutralized as in
+ * the CSV export (formulaSafe, below).
  */
 export function tsvField(v) {
-  const s = cellText(v)
+  const s = formulaSafe(cellText(v))
   return /[\t\n\r"]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
 
