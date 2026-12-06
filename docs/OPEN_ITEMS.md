@@ -10,7 +10,8 @@ from a full read of the whole codebase after that, deployed in `debd4e6`; items 
 second full read after `debd4e6`, deployed in `9e024fd`; items 41–43 came from the review after
 that, deployed in `e3086b4`; items 44–46 came from a full read after `e3086b4`, deployed in
 `6213251`; items 47–49 came from the review after that, deployed in `cc4b2e8`; items 50–52 came
-from the review after that and are fixed.
+from the review after that, deployed in `d4b9ea6`; items 53–55 came from a full read after that and
+are fixed.
 
 | # | Item | Kind | Effort | Status |
 |---|------|------|--------|--------|
@@ -66,6 +67,9 @@ from the review after that and are fixed.
 | 50 | After a deploy, an open page blamed the connection when Format or the Dataset Explorer failed to load, and the explorer took the whole page down | Functionality | S | **Done** |
 | 51 | `backend/.env.example` said every credential check counts towards the rate limit | Docs | S | **Done** |
 | 52 | `.gitignore` missed `.env.*` files other than `.env.local` and `.env.production` | Security | S | **Done** |
+| 53 | A sign-in taken off the rate-limit counter after its window ended left a counter at -1 with no expiry | Security | S | **Done** |
+| 54 | Past 10 query tabs across two browser tabs, the ones a browser tab added itself were left out of the saved copy | Data | S | **Done** |
+| 55 | After a network error the Dataset Explorer could only be brought back by reloading the page | Functionality | S | **Done** |
 
 ---
 
@@ -449,6 +453,30 @@ while a new version is deployed (each deploy replaces the files the app loads on
 Tests: 80 backend, 45 frontend; the browser test (52 checks) adds Format and the Dataset
 Explorer on a page whose build was replaced by a deploy. Both checks fail on the code before
 the fix.
+
+### 53–55. Full read after `d4b9ea6`
+
+The whole codebase was read again: backend, frontend, configuration, CI and docs.
+
+- **53.** Since #44 a sign-in that succeeds is taken back off its rate-limit counter. When the
+  15-minute window ended while Adobe checked the credentials, the counter had already expired,
+  and taking one off created it again at -1 with no expiry: one extra attempt for that address,
+  and a key kept in Redis for good. The take-back is now one script on the Redis server that
+  deletes the counter once it reaches 0, so a counter always has an expiry.
+- **54.** At most 10 query tabs are saved. A browser tab saving its changes added its own new
+  tabs after the saved ones and then kept the first 10, so with another browser tab's tabs
+  filling the saved copy, its own new tabs (and their SQL) were not saved and were gone after a
+  reload, without a word. Now the tabs open in the browser tab that saves are kept, tabs saved
+  only by another browser tab give way (newest first), and the console says how many were left
+  out. That browser tab still shows them and saves them again when it next changes.
+- **55.** If the Dataset Explorer's code failed to load on a network error, the panel offered
+  only Reload, which clears results on screen and stops running queries. It now offers Try
+  again, which loads it without reloading the page; after a deploy Reload is still the way.
+
+Tests: 82 backend (a take-back after the window ended leaves no counter; one of several
+attempts taken back keeps the rest), 45 frontend; the browser test (54 checks) adds the tab
+limit across two browser tabs and Try again in the Dataset Explorer. The new checks fail on
+the code before the fix.
 
 ---
 

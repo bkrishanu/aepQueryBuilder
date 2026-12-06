@@ -30,8 +30,9 @@ function loadSavedTabs() {
  * Query tabs: the list and the active tab (restored from localStorage and saved
  * back), per-tab editor handles, SQL and running state, add / close / rename,
  * keyboard navigation, and keeping the active tab scrolled into view.
+ * `onWarn(message)`: told when the saved copy can't hold every tab (see persistTabs).
  */
-export function useQueryTabs() {
+export function useQueryTabs({ onWarn } = {}) {
 
   // ── multi-pane state (restored from localStorage) ────────────────────────
   const [savedTabs]                       = useState(loadSavedTabs)
@@ -69,6 +70,8 @@ export function useQueryTabs() {
   //   - query tabs added in another browser tab are kept, and ones closed there
   //     stay closed; tabs added here are appended, tabs closed here removed;
   //   - SQL and names come from the saved copy unless edited or renamed here.
+  //   - at most MAX_PANES are saved: past that, tabs only another browser tab
+  //     shows are left out first, never the ones open here (onWarn says so).
   const tabsRef = useRef({ panes, activePane })
   useLayoutEffect(() => { tabsRef.current = { panes, activePane } })
   const persistTimer = useRef(0)
@@ -78,6 +81,10 @@ export function useQueryTabs() {
   const renamed = useRef(new Set())
   const created = useRef(new Set(savedTabs ? [] : panes.map(p => p.id)))
   const closed = useRef(new Set())
+  // tabs of another browser tab last left out of the saved copy (warned once per change)
+  const droppedNote = useRef('')
+  const onWarnRef = useRef(onWarn)
+  useLayoutEffect(() => { onWarnRef.current = onWarn })
   const persistTabs = useCallback(() => {
     clearTimeout(persistTimer.current)
     if (!dirty.current) return
@@ -93,7 +100,23 @@ export function useQueryTabs() {
         .map(p => (renamed.current.has(p.id) && mine.has(p.id) ? mine.get(p.id) : p))
       // tabs added here, or changed here after another browser tab closed them
       for (const p of ps) if (changedHere(p.id) && !list.some(q => q.id === p.id)) list.push(p)
-      list = list.slice(0, MAX_PANES).map((p, i) => (p.custom ? p : { ...p, label: `Query ${i + 1}` }))
+      // Over the limit: the tabs this page shows are kept (they are what you see
+      // here); tabs saved only by another browser tab give way, newest first.
+      // That tab still shows them and saves them again when it next changes.
+      if (list.length > MAX_PANES) {
+        const room = MAX_PANES - list.filter(p => mine.has(p.id)).length
+        const others = list.filter(p => !mine.has(p.id))
+        const dropped = new Set(others.slice(Math.max(0, room)).map(p => p.id))
+        list = list.filter(p => !dropped.has(p.id))
+        const note = [...dropped].sort().join(',')
+        if (note !== droppedNote.current) {
+          droppedNote.current = note
+          onWarnRef.current?.(`Only ${MAX_PANES} query tabs are saved: ${dropped.size === 1 ? '1 tab open in another browser tab was' : `${dropped.size} tabs open in another browser tab were`} left out of the saved copy, so a reload won't bring ${dropped.size === 1 ? 'it' : 'them'} back. Close tabs you no longer need to keep the rest.`)
+        }
+      } else {
+        droppedNote.current = ''
+      }
+      list = list.map((p, i) => (p.custom ? p : { ...p, label: `Query ${i + 1}` }))
     }
     const storedSql = stored?.sql ?? {}
     const sqlOf = (id) => (edited.current.has(id) || !(id in storedSql) ? paneSql.current[id] ?? '' : storedSql[id])

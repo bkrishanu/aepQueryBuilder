@@ -35,6 +35,18 @@ const run = ([cmd, k, ...args]) => {
       return 'OK'
     }
     case 'EXISTS': return live(k) ? 1 : 0
+    case 'EVAL': {
+      // only the store's take-back script: DECR, and delete the counter at 0 or below
+      const { TAKE_BACK_SCRIPT } = require('../lib/rateLimitStore')
+      assert.equal(k, TAKE_BACK_SCRIPT)
+      assert.equal(args[0], '1')
+      const key = args[1]
+      const e = live(key) || { value: 0 }
+      e.value -= 1
+      if (e.value <= 0) data.delete(key)
+      else data.set(key, e)
+      return e.value
+    }
     default: throw new Error(`unknown command ${cmd}`)
   }
 }
@@ -98,10 +110,36 @@ test('a sign-in that succeeds is taken off the shared counter again', async () =
   const r = await api.request('POST', '/session', { API_KEY: 'k', CLIENT_SECRET: 's', SCOPES: 'openid', IMS_ORG: 'ORG@AdobeOrg' })
   assert.equal(r.status, 200, r.text)
   // taken off once the answer has been sent
-  for (let i = 0; i < 40 && !commands.includes('DECR'); i++) await new Promise(res => setTimeout(res, 25))
-  assert.ok(commands.includes('INCR') && commands.includes('DECR'), commands.join(' '))
-  const key = [...data.keys()].find(k => k.startsWith('aepqb:rl:session:'))
-  assert.equal(live(key).value, 0)
+  for (let i = 0; i < 40 && !commands.includes('EVAL'); i++) await new Promise(res => setTimeout(res, 25))
+  assert.ok(commands.includes('INCR') && commands.includes('EVAL'), commands.join(' '))
+  // back to no attempts: the counter is gone rather than left at 0
+  assert.equal([...data.keys()].filter(k => k.startsWith('aepqb:rl:session:') && live(k)).length, 0)
+})
+
+test('a success taken back after its window ended leaves no counter behind', async () => {
+  const { RedisRestStore } = require('../lib/rateLimitStore')
+  const store = new RedisRestStore('window-edge', { url: `http://127.0.0.1:${redis.address().port}`, token: TOKEN })
+  store.init({ windowMs: 50 })
+  await store.increment('10.0.0.1')
+  await new Promise(res => setTimeout(res, 80)) // the window ends while the sign-in is checked
+  await store.decrement('10.0.0.1')
+  // a plain DECR would have left -1 with no expiry: an extra attempt, kept forever
+  assert.equal([...data.keys()].filter(k => k.startsWith('aepqb:rl:window-edge:')).length, 0)
+  const next = await store.increment('10.0.0.1')
+  assert.equal(next.totalHits, 1, 'the next attempt starts a new window at 1')
+  const [key] = [...data.keys()].filter(k => k.startsWith('aepqb:rl:window-edge:'))
+  assert.ok(data.get(key).expiresAt, 'with an expiry')
+})
+
+test('taking back one of several attempts keeps the others counted', async () => {
+  const { RedisRestStore } = require('../lib/rateLimitStore')
+  const store = new RedisRestStore('several', { url: `http://127.0.0.1:${redis.address().port}`, token: TOKEN })
+  store.init({ windowMs: 60_000 })
+  for (let i = 0; i < 3; i++) await store.increment('10.0.0.2')
+  await store.decrement('10.0.0.2')
+  const [key] = [...data.keys()].filter(k => k.startsWith('aepqb:rl:several:'))
+  assert.equal(live(key).value, 2)
+  assert.ok(live(key).expiresAt, 'the window is kept')
 })
 
 test('each route has its own counter', async () => {

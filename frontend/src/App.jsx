@@ -24,21 +24,31 @@ import { newerVersionDeployed, NEW_VERSION_MESSAGE } from './appVersion.js'
 
 // The Dataset Explorer is AEP-only, so Direct Connection users never download it.
 // If its file can't be fetched (a newer build replaced it, or the network
-// failed) the panel says so instead of the whole page failing.
-const DatasetExplorer = lazy(() => import('./DatasetExplorer.jsx').catch(async () => {
+// failed) the panel says so instead of the whole page failing. React keeps a
+// lazy component's result, so trying again after a network error makes a new
+// one (retryExplorer); after a deploy only a reload helps.
+const lazyExplorer = () => lazy(() => import('./DatasetExplorer.jsx').catch(async () => {
   const newer = await newerVersionDeployed()
-  return { default: () => <ExplorerUnavailable newer={newer} /> }
+  return { default: ({ onRetryLoad }) => <ExplorerUnavailable newer={newer} onRetry={onRetryLoad} /> }
 }))
+let DatasetExplorer = lazyExplorer()
+const retryExplorer = () => { DatasetExplorer = lazyExplorer() }
 
-function ExplorerUnavailable({ newer }) {
+function ExplorerUnavailable({ newer, onRetry }) {
   return (
     <aside aria-label="Dataset Explorer" className="bg-surface rounded-2xl border border-slate-200 shadow-sm min-w-0 h-auto lg:h-[calc(100vh-7rem)] lg:min-h-[420px] flex flex-col items-center justify-center gap-3 p-6 text-center">
       <p role="alert" className="text-xs text-slate-600 leading-relaxed">
-        {newer ? NEW_VERSION_MESSAGE : 'The Dataset Explorer could not be loaded — check your connection, then reload the page (your query tabs are saved in this browser).'}
+        {newer ? NEW_VERSION_MESSAGE : 'The Dataset Explorer could not be loaded — check your connection and try again.'}
       </p>
-      <button type="button" onClick={() => window.location.reload()} className="text-xs font-semibold text-blue-600 hover:text-blue-700">
-        Reload
-      </button>
+      {newer ? (
+        <button type="button" onClick={() => window.location.reload()} className="text-xs font-semibold text-blue-600 hover:text-blue-700">
+          Reload
+        </button>
+      ) : (
+        <button type="button" onClick={onRetry} className="text-xs font-semibold text-blue-600 hover:text-blue-700">
+          Try again
+        </button>
+      )}
     </aside>
   )
 }
@@ -102,10 +112,6 @@ export default function App() {
   const [themePref, setThemePref, resolvedTheme] = useTheme()
   const dark = resolvedTheme === 'dark'
 
-  // ── query tabs (see useQueryTabs) ────────────────────────────────────────
-  const tabs = useQueryTabs()
-  const { panes, activePane, paneRefs, savedTabs, setRunningPanes, handlePaneQueryChange, activePaneId, activeRunning, activeCancelling } = tabs
-
   // ── query history / session warning / profiles ───────────────────────────
   const [historyAnchor, setHistoryAnchor] = useState(null) // History button while the panel is open
   const [historyCache, setHistoryCache]   = useState({ target: null, list: [] }) // stored history of one target
@@ -119,6 +125,8 @@ export default function App() {
 
   // Dataset Explorer collapse — only offered while connected (AEP mode)
   const [explorerCollapsed, setExplorerCollapsed] = useState(false)
+  // bumped by the explorer's "Try again" (its code failed to load) to render the new attempt
+  const [, setExplorerAttempt] = useState(0)
 
   const [loadingSandboxes, setLoadingSandboxes] = useState(false)
   // Result of the last Load Sandboxes that needs the user's attention, shown in an
@@ -143,6 +151,10 @@ export default function App() {
     const entry = { id: ++logSeq.current, ts: ts(), level, message }
     setLogs(prev => (prev.length >= MAX_LOGS ? [...prev.slice(prev.length - MAX_LOGS + 1), entry] : [...prev, entry]))
   }, [])
+
+  // ── query tabs (see useQueryTabs) ────────────────────────────────────────
+  const tabs = useQueryTabs({ onWarn: (msg) => addLog('warn', msg) })
+  const { panes, activePane, paneRefs, savedTabs, setRunningPanes, handlePaneQueryChange, activePaneId, activeRunning, activeCancelling } = tabs
 
   // Restore state from sessionStorage on mount. A tab that was connected before
   // a reload reconnects: AEP reloads the sandboxes and connects to the same one;
@@ -773,6 +785,11 @@ export default function App() {
               addLog={addLog}
               collapsed={explorerIsCollapsed}
               onToggleCollapsed={explorerCreds ? () => setExplorerCollapsed(c => !c) : undefined}
+              onRetryLoad={() => {
+                retryExplorer()
+                setExplorerAttempt(n => n + 1)
+                addLog('info', 'Loading the Dataset Explorer again…')
+              }}
             />
           </Suspense>
         )}

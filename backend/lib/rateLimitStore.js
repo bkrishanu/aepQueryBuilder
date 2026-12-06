@@ -9,6 +9,8 @@ const { REDIS_CONFIGURED, redisPipeline } = require('./redis')
 // Keys hold a SHA-256 of the client address, never the address itself, and
 // expire with the window.
 
+const TAKE_BACK_SCRIPT = "local n = redis.call('DECR', KEYS[1]) if n <= 0 then redis.call('DEL', KEYS[1]) end return n"
+
 /** express-rate-limit store backed by the Upstash REST API. */
 class RedisRestStore {
   /** `connection` ({ url, token }) defaults to the configured database. */
@@ -29,7 +31,11 @@ class RedisRestStore {
     return { totalHits: Number(hits), resetTime: new Date(Date.now() + (ttl > 0 ? ttl : this.windowMs)) }
   }
 
-  async decrement(key) { await this.pipeline([['DECR', this.key(key)]]) }
+  // A success is taken back off (skipSuccessfulRequests). If the window ended
+  // meanwhile, a plain DECR would create the counter again at -1 with no expiry
+  // — an extra attempt, and a key kept forever — so a counter that reaches 0 or
+  // below is deleted, in one atomic step on the server.
+  async decrement(key) { await this.pipeline([['EVAL', TAKE_BACK_SCRIPT, '1', this.key(key)]]) }
 
   async resetKey(key) { await this.pipeline([['DEL', this.key(key)]]) }
 }
@@ -37,4 +43,4 @@ class RedisRestStore {
 /** A shared store for the limiter `name` when one is configured, else undefined (in-memory). */
 const sharedStore = (name) => (REDIS_CONFIGURED ? new RedisRestStore(name) : undefined)
 
-module.exports = { RedisRestStore, sharedStore, SHARED: REDIS_CONFIGURED }
+module.exports = { RedisRestStore, sharedStore, SHARED: REDIS_CONFIGURED, TAKE_BACK_SCRIPT }

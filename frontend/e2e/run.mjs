@@ -417,6 +417,24 @@ try {
   await typeSql(tabD, 'select 1 as edited_in_d'); await sleep(1000)
   const savedTabs = await tabD.evaluate(() => JSON.parse(localStorage.getItem('aepqe.tabs.v1')).tabs.map(t => t.sql))
   await tabD.close()
+  // over the limit of saved tabs: the tabs this browser tab shows are kept, and it says what was left out
+  const tabG = await browser.newPage()
+  await tabG.goto(SITE, { waitUntil: 'networkidle0' })
+  await tabG.evaluate(() => localStorage.removeItem('aepqe.tabs.v1'))
+  await tabG.reload({ waitUntil: 'networkidle0' })
+  const tabH = await browser.newPage()
+  await tabH.goto(SITE, { waitUntil: 'networkidle0' })
+  await tabG.bringToFront()
+  for (let i = 0; i < 9; i++) await tabG.evaluate(() => document.querySelector('button[title="Add query tab"]')?.click())
+  await sleep(500)
+  await tabH.bringToFront()
+  await tabH.evaluate(() => document.querySelector('button[title="Add query tab"]')?.click())
+  await typeSql(tabH, 'select 7 as only_in_h'); await sleep(1000)
+  const overLimit = await tabH.evaluate(() => JSON.parse(localStorage.getItem('aepqe.tabs.v1')).tabs.map(t => t.sql))
+  const overLimitNote = await tabH.evaluate(() => /Only 10 query tabs are saved: \d+ tabs? open in another browser tab (was|were) left out/.test(document.body.innerText))
+  check('over the limit of 10 saved tabs, the ones open in this browser tab are kept and the rest are named in the console',
+    overLimit.length === 10 && overLimit.some(s => /only_in_h/.test(s)) && overLimitNote, `${overLimit.length} saved, note: ${overLimitNote}`)
+  await tabG.close(); await tabH.close()
   // ── profiles, history and theme with the app open in two browser tabs ──
   const tabF = await browser.newPage()
   await tabF.goto(SITE, { waitUntil: 'networkidle0' })
@@ -489,6 +507,26 @@ try {
   const pageAlive = await stale.evaluate(() => !/Something went wrong/.test(document.body.innerText) && !!document.querySelector('.cm-content'))
   check('the Dataset Explorer after a new deploy says so in its panel; the rest of the page keeps working', explorerNotice && pageAlive)
   await stale.close()
+
+  // the explorer's file failed to load on a network error: "Try again" loads it without a reload
+  const flaky = await browser.newPage()
+  await flaky.goto(SITE, { waitUntil: 'networkidle0' })
+  await flaky.evaluate(() => sessionStorage.setItem('aep_conn', JSON.stringify({ mode: 'direct' })))
+  await flaky.reload({ waitUntil: 'networkidle0' })
+  let offline = true
+  await flaky.setRequestInterception(true)
+  flaky.on('request', (r) => {
+    if (offline && /^\/assets\/DatasetExplorer-/.test(new URL(r.url()).pathname)) return r.abort('internetdisconnected')
+    return r.continue()
+  })
+  await flaky.evaluate(() => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'AEP API')?.click())
+  const offered = await flaky.waitForFunction(() => /check your connection and try again/.test(document.querySelector('aside[aria-label="Dataset Explorer"] [role="alert"]')?.textContent || '')
+    && [...document.querySelectorAll('aside[aria-label="Dataset Explorer"] button')].some(b => b.textContent.trim() === 'Try again'), { timeout: 10000 }).then(() => true, () => false)
+  offline = false
+  await flaky.evaluate(() => [...document.querySelectorAll('aside[aria-label="Dataset Explorer"] button')].find(b => b.textContent.trim() === 'Try again')?.click())
+  const recovered = await flaky.waitForFunction(() => !!document.querySelector('aside[aria-label="Dataset Explorer"] h2') && !document.querySelector('aside[aria-label="Dataset Explorer"] [role="alert"]'), { timeout: 10000 }).then(() => true, () => false)
+  check('after a network error the Dataset Explorer offers Try again, which loads it without reloading the page', offered && recovered, `offered: ${offered}, loaded: ${recovered}`)
+  await flaky.close()
 
   const csp = await page.evaluate(() => JSON.parse(sessionStorage.getItem('__csp') || '[]'))
   check('no Content-Security-Policy violations', csp.length === 0, csp.join(' | '))
