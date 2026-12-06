@@ -1,0 +1,552 @@
+// Behaviour test: every row of docs/BEHAVIOUR_MATRIX.md that a browser can
+// check — each feature through each of its entry points (toolbar button,
+// keyboard shortcut in and outside the editor, Editor and Results sub-tabs)
+// and in each state it can be in (connected or not, a query running, AEP or
+// Direct). Check names start with the row's ID. Uses the same faked services
+// as run.mjs (see harness.mjs), so it needs no credentials.
+//
+//   npm run build && npm run test:behaviour
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import process from 'node:process'
+import { makeChecker, sleep, startStack } from './harness.mjs'
+
+const { check, fail, failures } = makeChecker()
+// a section that throws is reported and the next one still runs
+// ONLY=RUN,HIS runs just the sections whose names start with those IDs (when bisecting a failure)
+const section = async (name, fn) => {
+  if (process.env.ONLY && !process.env.ONLY.split(',').some(id => name.startsWith(id))) return
+  console.log(`\n── ${name} ──`)
+  try { await fn() } catch (err) { fail(new Error(`${name}: ${err.message}`)) }
+}
+
+let stack
+try {
+  stack = await startStack({ backendPort: 4131, sitePort: 4174 })
+  const { site, pgPort, configPath, browser } = stack
+  const page = await browser.newPage()
+  await page.setViewport({ width: 1400, height: 900 })
+  await browser.defaultBrowserContext().overridePermissions(site, ['clipboard-read', 'clipboard-write', 'clipboard-sanitized-write'])
+  const downloads = fs.mkdtempSync(path.join(os.tmpdir(), 'aepqb-downloads-'))
+  await (await page.createCDPSession()).send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads })
+  const pageErrors = []
+  page.on('pageerror', e => pageErrors.push(e.message.slice(0, 200)))
+
+  // ── helpers ──
+  const text = () => page.evaluate(() => document.body.innerText)
+  const waitFor = (fn, arg, timeout = 10000) => page.waitForFunction(fn, { timeout }, arg).then(() => true, () => false)
+  const waitText = (re, timeout = 10000) => waitFor((src) => new RegExp(src).test(document.body.innerText), re.source, timeout)
+  const press = async (combo) => {
+    const keys = combo.split('+')
+    for (const k of keys.slice(0, -1)) await page.keyboard.down(k)
+    await page.keyboard.press(keys.at(-1))
+    for (const k of keys.slice(0, -1).reverse()) await page.keyboard.up(k)
+  }
+  // a visible, enabled button whose aria-label, title or text matches
+  const button = (re) => page.evaluateHandle((src, flags) => {
+    const r = new RegExp(src, flags)
+    return [...document.querySelectorAll('button')].find(b => b.getClientRects().length && !b.disabled
+      && [b.getAttribute('aria-label'), b.title, b.textContent.trim()].some(s => s && r.test(s))) || null
+  }, re.source, re.flags)
+  const click = async (re) => {
+    const h = await button(re)
+    const el = h.asElement()
+    if (!el) throw new Error(`no enabled button ${re}`)
+    await el.click()
+  }
+  const isDisabled = (re) => page.evaluate((src) => {
+    const r = new RegExp(src)
+    const b = [...document.querySelectorAll('button')].find(b => b.getClientRects().length && [b.getAttribute('aria-label'), b.title, b.textContent.trim()].some(s => s && r.test(s)))
+    return b ? b.disabled : null
+  }, re.source)
+  const waitPill = (label, timeout = 10000) => waitFor((l) => [...document.querySelectorAll('header span, header div')].some(e => e.childElementCount === 0 && e.textContent.trim() === l), label, timeout)
+
+  // query requests the page sends, in order: { endpoint, queries }
+  const sent = []
+  page.on('request', r => {
+    if (r.method() === 'POST' && /\/api\/query(\/direct)?$/.test(r.url())) sent.push(JSON.parse(r.postData()).queries)
+  })
+  const idle = () => waitFor(() => !document.querySelector('button[aria-label="Query running…"]') && !document.querySelector('[role="dialog"] [role="status"]'), null, 15000)
+  /** Runs `fn`; resolves to the queries of the request it sent (null when none within `ms`). */
+  const sentBy = async (fn, ms = 4000) => {
+    const n = sent.length
+    await fn()
+    for (let t = 0; t < ms && sent.length === n; t += 50) await sleep(50)
+    const q = sent.length > n ? sent[n] : null
+    await idle()
+    return q
+  }
+
+  // editor
+  const subTab = (name) => click(new RegExp(`^${name}`))
+  const editorEl = () => page.evaluateHandle(() => [...document.querySelectorAll('.cm-content')].find(e => e.offsetParent))
+  const focusEditor = async () => { await subTab('Query Editor'); await (await editorEl()).evaluate(e => e.focus()) }
+  const setSql = async (sql) => {
+    await subTab('Query Editor')
+    await (await editorEl()).click()
+    await press('Control+a')
+    await page.keyboard.press('Delete')
+    await page.keyboard.type(sql)
+  }
+  const editorText = () => page.evaluate(() => {
+    const el = [...document.querySelectorAll('.cm-content')].find(e => e.closest('.hidden') === null || e.offsetParent)
+    // (the placeholder of an empty editor is not text)
+    return [...(el?.querySelectorAll('.cm-line') || [])].map(l => (l.querySelector('.cm-placeholder') ? '' : l.textContent)).join('\n')
+  })
+  const blur = () => page.evaluate(() => document.activeElement?.blur())
+  const dblclick = (selector) => page.$eval(selector, e => e.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
+
+  // Run, through each entry point; `cursor` puts the editor's cursor or selection first
+  const ENTRY = {
+    'Ctrl+Enter in the editor':        async () => { await focusEditor(); await press('Control+Enter') },
+    'Run button, Editor tab':          async () => { await subTab('Query Editor'); await click(/^Run query/) },
+    'Run button, Results tab':         async () => { await subTab('Results'); await click(/^Run query/) },
+    'Ctrl+Enter on the page, Results': async () => { await subTab('Results'); await blur(); await press('Control+Enter') },
+  }
+  const placeCursor = async (keys) => { await focusEditor(); for (const k of keys) await press(k); await blur() }
+
+  // ── sign in (AEP) ──
+  await page.goto(site, { waitUntil: 'networkidle0' })
+  await (await page.$('input[type=file]')).uploadFile(configPath)
+  await waitText(/Config verified/)
+  await click(/^Load Sandboxes$/)
+  await waitFor(() => document.querySelector('select')?.options.length > 1)
+  await page.select('select', 'dev')
+  await click(/^Connect$/)
+  check('setup: AEP connected', await waitPill('Connected'))
+
+  // ════ RUN ════
+  await section('RUN — what Run executes, by entry point', async () => {
+    await setSql('select 1 as s_one;\nselect 2 as s_two;')
+    const cases = [
+      ['RUN-1', 'cursor in the first statement', ['Control+Home'], ['select 1 as s_one;']],
+      ['RUN-2', 'cursor in the second statement', ['Control+End'], ['select 2 as s_two;']],
+      ['RUN-3', 'both statements selected', ['Control+a'], ['select 1 as s_one;', 'select 2 as s_two;']],
+    ]
+    for (const [id, what, keys, expected] of cases) {
+      for (const [entry, run] of Object.entries(ENTRY)) {
+        await placeCursor(keys)
+        const q = await sentBy(run)
+        check(`${id} ${what} — ${entry} runs ${expected.length === 1 ? 'that statement' : 'both, in order'}`, JSON.stringify(q) === JSON.stringify(expected), JSON.stringify(q))
+      }
+    }
+    await setSql('select 7 as only_one')
+    for (const [entry, run] of Object.entries(ENTRY)) {
+      await placeCursor(['Control+Home'])
+      const q = await sentBy(run)
+      check(`RUN-4 one statement — ${entry} runs it`, JSON.stringify(q) === '["select 7 as only_one"]', JSON.stringify(q))
+    }
+  })
+
+  await section('RUN — results of several statements', async () => {
+    await setSql('select error_here;\nselect 2 as later;')
+    await placeCursor(['Control+a'])
+    await sentBy(ENTRY['Run button, Editor tab'])
+    const t = await text()
+    check('RUN-5 a failing statement does not stop the next; summary line and Success / Failed chips',
+      /2 statements · 1 succeeded · 1 failed/i.test(t) && /failed/i.test(t) && /success/i.test(t), t.slice(0, 300))
+    const badge = await page.evaluate(() => [...document.querySelectorAll('button')].find(b => b.textContent.trim().startsWith('Results'))?.querySelector('span')?.textContent.trim())
+    check('RUN-6 the Results badge counts the result sets', badge === '2 sets', badge)
+  })
+
+  // ════ EXPLAIN ════
+  await section('EXP — Explain, by entry point', async () => {
+    await setSql('select 1 as s_one;\nselect 2 as s_two;')
+    for (const [id, where, keys, expected] of [
+      ['EXP-1', 'Editor tab', ['Control+End'], ['EXPLAIN select 2 as s_two']],
+      ['EXP-2', 'Results tab', ['Control+End'], ['EXPLAIN select 2 as s_two']],
+      ['EXP-3', 'Editor tab, both selected', ['Control+a'], ['EXPLAIN select 1 as s_one', 'EXPLAIN select 2 as s_two']],
+    ]) {
+      await placeCursor(keys)
+      await subTab(where.startsWith('Results') ? 'Results' : 'Query Editor')
+      const before = await editorText()
+      const q = await sentBy(() => click(/^Explain/))
+      const shown = await waitFor(() => !!document.querySelector('[role="dialog"][aria-label="Explain plan"]'))
+      await page.keyboard.press('Escape')
+      const closed = await waitFor(() => !document.querySelector('[role="dialog"]'))
+      check(`${id} Explain from the ${where} explains ${expected.length} statement(s), shows the plan, Esc closes it, the SQL is unchanged`,
+        JSON.stringify(q) === JSON.stringify(expected) && shown && closed && await editorText() === before, JSON.stringify(q))
+    }
+  })
+
+  // ════ FORMAT ════
+  await section('FMT — Format, by entry point', async () => {
+    const sql = 'select 1 as a, 2 as b from t where a = 1'
+    const formatted = (s) => /\n/.test(s) && /SELECT/.test(s)
+    // FMT-1 Ctrl+Shift+F in the editor, Ctrl+Z
+    await setSql(sql)
+    await press('Control+Shift+F')
+    await waitFor(() => /SELECT/.test(document.querySelector('.cm-content')?.textContent || ''))
+    const f1 = await editorText()
+    await press('Control+z')
+    check('FMT-1 Ctrl+Shift+F in the editor formats; Ctrl+Z undoes it', formatted(f1) && await editorText() === sql, JSON.stringify(f1))
+    // FMT-2 toolbar, Editor tab
+    await focusEditor(); await blur()
+    await click(/^Format SQL/)
+    await waitFor(() => /SELECT/.test(document.querySelector('.cm-content')?.textContent || ''))
+    const f2 = await editorText()
+    await press('Control+z')
+    check('FMT-2 the Format button on the Editor tab formats; Ctrl+Z undoes it', formatted(f2) && await editorText() === sql, JSON.stringify(f2))
+    // FMT-3 toolbar, Results tab
+    await subTab('Results')
+    await click(/^Format SQL/)
+    await waitFor(() => /SELECT/.test(document.querySelector('.cm-content')?.textContent || ''))
+    const f3 = await editorText()
+    await press('Control+z')
+    check('FMT-3 the Format button on the Results tab shows the editor, formatted; Ctrl+Z undoes it', formatted(f3) && await editorText() === sql, JSON.stringify(f3))
+    // FMT-4 Ctrl+Shift+F outside the editor (the button announces this shortcut)
+    await subTab('Results'); await blur()
+    await press('Control+Shift+F')
+    await waitFor(() => /SELECT/.test(document.querySelector('.cm-content')?.textContent || ''), null, 3000)
+    const f4 = await editorText()
+    check('FMT-4 Ctrl+Shift+F with the Results tab showing formats too (the Format button lists it as its shortcut)', formatted(f4), JSON.stringify(f4))
+    if (formatted(f4)) await press('Control+z')
+    // FMT-5 selection only
+    await setSql('select 1 as a;\nselect 2 as b;')
+    await placeCursor(['Control+Home', 'Shift+End'])
+    await click(/^Format SQL/)
+    await waitFor(() => /SELECT/.test(document.querySelector('.cm-content')?.textContent || ''))
+    const f5 = await editorText()
+    check('FMT-5 with a selection only the selection is formatted', /SELECT\n\s+1 AS a;/.test(f5) && /select 2 as b;$/.test(f5), JSON.stringify(f5))
+    // FMT-6 empty
+    await setSql(' ')
+    await click(/^Format SQL/)
+    check('FMT-6 an empty editor: the console says there is nothing to format', await waitText(/Nothing to format/))
+  })
+
+  // ════ HISTORY ════
+  await section('HIS — query history', async () => {
+    await setSql('select 11 as hist_one')
+    await sentBy(ENTRY['Run button, Editor tab'])
+    await setSql('select 12 as hist_two')
+    await sentBy(ENTRY['Run button, Editor tab'])
+    await setSql('select 13 as scratch')
+    await click(/^Query history$/)
+    const listed = await waitFor(() => [...document.querySelectorAll('button[title="Load into the active editor tab"]')].some(b => /hist_two/.test(b.textContent)))
+    const n = sent.length
+    await page.evaluate(() => [...document.querySelectorAll('button[title="Load into the active editor tab"]')].find(b => /hist_one/.test(b.textContent))?.click())
+    // The editor component holds back a change from outside until typing pauses
+    // (about 0.8 s after the last key here, which typed just before)
+    await waitFor(() => [...document.querySelectorAll('.cm-content')].some(e => e.textContent === 'select 11 as hist_one'), null, 5000)
+    const loaded = await editorText()
+    check('HIS-1 a run appears in History; choosing it loads it into the editor without running it',
+      listed && loaded === 'select 11 as hist_one' && sent.length === n && await waitText(/it has not been run/), `listed ${listed}, editor "${loaded}", requests ${sent.length - n}, logged ${/it has not been run/.test(await text())}, entries ${JSON.stringify(await page.$$eval('button[title="Load into the active editor tab"]', bs => bs.map(b => b.textContent.slice(0, 40))))}`)
+    await click(/^Query history$/)
+    await page.type('input[aria-label="Search query history"]', 'hist_two')
+    const filtered = await page.evaluate(() => [...document.querySelectorAll('button[title="Load into the active editor tab"]')].map(b => b.textContent))
+    check('HIS-2 History search filters the list', filtered.length === 1 && /hist_two/.test(filtered[0]), JSON.stringify(filtered))
+    await page.click('button[aria-label="Remove from history"]')
+    await page.$eval('input[aria-label="Search query history"]', e => { e.select() })
+    await page.keyboard.press('Backspace')
+    const afterRemove = await page.evaluate(() => [...document.querySelectorAll('button[title="Load into the active editor tab"]')].map(b => b.textContent).join('|'))
+    check('HIS-3 Remove takes one entry off', !/hist_two/.test(afterRemove) && /hist_one/.test(afterRemove))
+    await click(/^Clear history$/)
+    // the confirm button follows "Clear all?" (the console has a Clear button of its own)
+    await page.evaluate(() => [...document.querySelectorAll('span')].find(e => e.textContent.trim() === 'Clear all?')?.nextElementSibling?.click())
+    const cleared = await waitFor(() => !document.querySelector('button[title="Load into the active editor tab"]'))
+    check('HIS-4 Clear history (after confirming) empties the list, and the console says so', cleared && await waitText(/Query history cleared/))
+    await page.keyboard.press('Escape')
+  })
+
+  // ════ TABS ════
+  await section('TAB — query tabs', async () => {
+    await setSql('select 21 as tab_one')
+    await sentBy(ENTRY['Run button, Editor tab'])
+    await click(/^Add query tab$/)
+    const tabs = () => page.evaluate(() => [...document.querySelectorAll('[role="tab"]')].map(t => (t.getAttribute('aria-selected') === 'true' ? '*' : '') + t.textContent.trim()))
+    let strip = await tabs()
+    check('TAB-1 + adds a tab and selects it, with an empty editor', strip.length === 2 && strip[1].startsWith('*') && await editorText() === '', JSON.stringify(strip))
+    await setSql('select 22 as tab_two')
+    const q = await sentBy(ENTRY['Ctrl+Enter in the editor'])
+    check('TAB-2 Run in a tab runs that tab\'s SQL only', JSON.stringify(q) === '["select 22 as tab_two"]', JSON.stringify(q))
+    await page.evaluate(() => document.querySelectorAll('[role="tab"]')[0].click())
+    await subTab('Query Editor')
+    const kept = await editorText()
+    await subTab('Results')
+    check('TAB-3 switching back keeps the first tab\'s SQL and results', kept === 'select 21 as tab_one' && /1 row · 1 col/.test(await text()), kept)
+    // keyboard
+    await page.focus('[role="tab"][aria-selected="true"]')
+    await page.keyboard.press('ArrowRight')
+    strip = await tabs()
+    check('TAB-4 Arrow keys move between tabs', strip[1].startsWith('*'), JSON.stringify(strip))
+    // rename
+    await page.keyboard.press('F2')
+    await page.waitForSelector('input[aria-label="Tab name"]')
+    await page.keyboard.type('Renamed')
+    await page.keyboard.press('Enter')
+    strip = await tabs()
+    check('TAB-5 F2 renames a tab', strip[1].includes('Renamed'), JSON.stringify(strip))
+    await dblclick('[role="tab"][aria-selected="true"]')
+    await page.waitForSelector('input[aria-label="Tab name"]')
+    await page.keyboard.type('Ignored')
+    await page.keyboard.press('Escape')
+    strip = await tabs()
+    check('TAB-6 double-click opens rename; Esc keeps the old name', strip[1].includes('Renamed') && !strip.join().includes('Ignored'), JSON.stringify(strip))
+    await dblclick('[role="tab"][aria-selected="true"]')
+    await page.waitForSelector('input[aria-label="Tab name"]')
+    await press('Control+a'); await page.keyboard.press('Backspace'); await page.keyboard.press('Enter')
+    strip = await tabs()
+    check('TAB-7 an empty name restores "Query N"', strip[1].includes('Query 2'), JSON.stringify(strip))
+    // close
+    await page.evaluate(() => document.querySelectorAll('[role="tab"]')[1].querySelector('button[title="Close tab"]').click())
+    strip = await tabs()
+    check('TAB-8 × closes a tab; the last tab has no ×', strip.length === 1 && !(await page.$('[role="tab"] button[title="Close tab"]')), JSON.stringify(strip))
+    for (let i = 0; i < 9; i++) await click(/^Add query tab$/)
+    strip = await tabs()
+    check('TAB-9 at 10 tabs the + button is gone', strip.length === 10 && !(await button(/^Add query tab$/)).asElement(), `${strip.length} tabs`)
+    for (let i = 0; i < 9; i++) await page.evaluate(() => [...document.querySelectorAll('[role="tab"]')].at(-1).querySelector('button[title="Close tab"]').click())
+  })
+
+  // ════ EXPLORER ════
+  await section('XPL — Dataset Explorer', async () => {
+    await page.type('input[placeholder="Search datasets…"]', 'orders')
+    await sleep(300)
+    const tree = await page.evaluate(() => document.querySelector('[role="tree"]')?.innerText || '')
+    check('XPL-1 search shows only matching datasets', /dev_orders/.test(tree) && !/dev_customers/.test(tree))
+    await page.focus('input[placeholder="Search datasets…"]')
+    await page.keyboard.press('ArrowDown')
+    const inTree = await page.evaluate(() => !!document.activeElement?.closest('[role="tree"]'))
+    // walk to the dataset row and copy it with C
+    for (let i = 0; i < 6; i++) {
+      const sel = await page.evaluate(() => { const t = document.querySelector('[role="tree"]'); return document.getElementById(t?.getAttribute('aria-activedescendant'))?.textContent || '' })
+      if (/dev_orders/.test(sel)) break
+      await page.keyboard.press('ArrowDown')
+    }
+    await page.keyboard.press('ArrowRight')
+    const expanded = await waitText(/order_id/)
+    await page.keyboard.press('ArrowLeft')
+    await page.keyboard.press('c')
+    const toast = await waitText(/Copied/)
+    const clip = await page.evaluate(() => navigator.clipboard.readText().catch(() => ''))
+    check('XPL-2 ↓ from search enters the tree; → expands the dataset (schema loads); C copies its table name', inTree && expanded && toast && clip === 'dev_orders', `in tree ${inTree}, expanded ${expanded}, copied "${clip}"`)
+    await page.evaluate(() => navigator.clipboard.writeText(''))
+    await page.hover('[role="treeitem"][aria-level="1"]')
+    await page.evaluate(() => [...document.querySelectorAll('button[aria-label="Copy table name"], button[title="Copy table name"]')][0]?.click())
+    await sleep(300)
+    check('XPL-3 the copy icon copies the table name', await page.evaluate(() => navigator.clipboard.readText()) === 'dev_orders')
+    await click(/^Collapse Dataset Explorer$/)
+    const rail = await waitFor(() => !document.querySelector('input[placeholder="Search datasets…"]')?.getClientRects().length)
+    await click(/^Expand Dataset Explorer$/)
+    await sleep(400)
+    const kept = await page.$eval('input[placeholder="Search datasets…"]', e => e.value)
+    check('XPL-4 collapsing to the rail and expanding keeps the search', rail && kept === 'orders', `rail ${rail}, search "${kept}"`)
+    await page.click('button[title="Clear search"]')
+  })
+
+  // ════ AEP CONNECTION ════
+  await section('CON — AEP connection states', async () => {
+    const collapsed = !(await page.$('input[type=file] ~ *')) || !(await isDisabled(/^AEP API$/) === false)
+    await click(/^Expand configuration$/)
+    const locks = {
+      mode: await isDisabled(/^Direct Connection$/),
+      forget: await isDisabled(/^Forget$/),
+      sandbox: await page.$eval('select', s => s.disabled),
+    }
+    check('CON-1 while connected: the card is collapsed; once expanded, the mode switch, Forget and the sandbox picker are locked',
+      collapsed && locks.mode === true && locks.forget === true && locks.sandbox, JSON.stringify(locks))
+    await click(/^Collapse configuration$/)
+    await click(/^Disconnect$/)
+    check('CON-2 Disconnect from the collapsed card disconnects', await waitPill('Not connected'))
+    const runDisabled = await isDisabled(/^Run query/)
+    await setSql('select 1')
+    const q = await sentBy(async () => { await blur(); await press('Control+Enter') }, 1500)
+    check('CON-3 not connected: Run is disabled and Ctrl+Enter says so instead of running', runDisabled === true && q === null && await waitText(/Not connected\. Please connect first/))
+    const explainDisabled = await isDisabled(/^Explain/)
+    check('CON-4 not connected: Explain is disabled', explainDisabled === true)
+    await click(/^Connect$/)
+    await waitPill('Connected')
+    // the session ends on the server: the next query says so and the page resets
+    await page.evaluate(() => fetch('/api/session', { method: 'DELETE' }))
+    await sentBy(ENTRY['Run button, Editor tab'])
+    check('CON-5 a session ended on the server: the next Run reports it and the page shows Not connected',
+      await waitText(/Credential session expired/) && await waitPill('Not connected'))
+    // bad configs, in a second browser tab (they don't change the session)
+    const p2 = await browser.newPage()
+    await p2.goto(site, { waitUntil: 'networkidle0' })
+    const dir = path.dirname(configPath)
+    const wrong = path.join(dir, 'wrong.json')
+    fs.writeFileSync(wrong, JSON.stringify({ API_KEY: 'k', CLIENT_SECRET: 'wrong', SCOPES: 'openid', IMS_ORG: 'E2E@AdobeOrg' }))
+    await (await p2.$('input[type=file]')).uploadFile(wrong)
+    const rejected = await p2.waitForFunction(() => /Config rejected: Adobe IMS rejected the credentials/.test(document.body.innerText), { timeout: 10000 }).then(() => true, () => false)
+    const broken = path.join(dir, 'broken.json')
+    fs.writeFileSync(broken, '{ not json')
+    await (await p2.$('input[type=file]')).uploadFile(broken)
+    const parseError = await p2.waitForFunction(() => /Failed to parse config/.test(document.body.innerText), { timeout: 10000 }).then(() => true, () => false)
+    check('CON-6 a config Adobe IMS rejects, and a file that isn\'t JSON, are refused with a message', rejected && parseError)
+    await p2.close()
+    await (await page.$('input[type=file]')).uploadFile(configPath)
+    await waitText(/Config verified|Session renewed/)
+  })
+
+  // ════ DIRECT ════
+  await section('DIR — Direct Connection', async () => {
+    await click(/^Direct Connection$/)
+    const connectString = `psql "sslmode=require host=127.0.0.1 port=${pgPort} dbname=dev:all user=e2e password=pw"`
+    await page.type('input[placeholder^="Paste psql"]', connectString)
+    await page.keyboard.press('Enter')
+    const filled = await page.evaluate(() => [...document.querySelectorAll('input[type="text"]')].map(i => i.value).join('|'))
+    check('DIR-1 Enter in the connect string box fills the fields', filled.includes('127.0.0.1') && filled.includes('dev:all') && filled.includes('e2e'), filled)
+    // profiles
+    await click(/^Save as new$/)
+    await page.$eval('input[placeholder="Profile name"]', e => { e.select() }) // a name is suggested
+    await page.keyboard.type('Local test')
+    await click(/^Save profile$/)
+    const saved = await page.evaluate(() => [...document.querySelectorAll('option')].some(o => o.textContent === 'Local test'))
+    const userInput = 'input[placeholder="username"]'
+    await page.$eval(userInput, e => { e.focus(); e.select() })
+    await page.keyboard.type('someone_else')
+    const updateEnabled = (await isDisabled(/^Update$/)) === false
+    await page.select('#direct-profile', await page.$eval('#direct-profile', s => [...s.options].find(o => o.textContent === 'Local test').value))
+    const pwd = await page.$eval('input[placeholder="••••••"]', e => e.value)
+    const user = await page.$eval(userInput, e => e.value)
+    check('DIR-2 Save as new keeps a profile; editing a field enables Update; choosing the profile fills the fields and clears a password typed for another user',
+      saved && updateEnabled && user === 'e2e' && pwd === '', `saved ${saved}, update ${updateEnabled}, user ${user}, password cleared ${pwd === ''}`)
+    await click(/^Rename$/)
+    await page.$eval('input[placeholder="Profile name"]', e => { e.select() })
+    await page.keyboard.type('Local renamed')
+    await click(/^Rename$/)
+    const renamed = await page.evaluate(() => [...document.querySelectorAll('option')].some(o => o.textContent === 'Local renamed'))
+    await click(/^Delete$/)
+    await click(/^Delete$/)
+    const deleted = await page.evaluate(() => ![...document.querySelectorAll('option')].some(o => /Local/.test(o.textContent)))
+    check('DIR-3 Rename and Delete (after confirming) change the saved profile', renamed && deleted, `renamed ${renamed}, deleted ${deleted}`)
+    // refused login
+    await page.$eval(userInput, e => { e.focus(); e.select() })
+    await page.keyboard.type('reject')
+    await click(/^Connect$/)
+    check('DIR-4 refused credentials: Connection failed with the database\'s reason, pill Failed', await waitText(/Connection failed: .*password authentication failed/) && await waitPill('Failed'))
+    await page.$eval(userInput, e => { e.focus(); e.select() })
+    await page.keyboard.type('e2e')
+    await click(/^Connect$/)
+    await waitPill('Connected')
+    await click(/^Expand configuration$/)
+    const locked = await page.evaluate(() => ['input[placeholder="username"]', 'input[placeholder="dbname"]', 'input[placeholder="••••••"]'].every(s => document.querySelector(s)?.disabled))
+    check('DIR-5 while connected the fields are locked', locked)
+    await click(/^Collapse configuration$/)
+  })
+
+  await section('CAN — Cancel, by entry point (plain PostgreSQL: the statement is stopped)', async () => {
+    const startSlow = async () => {
+      await setSql('select slow')
+      await subTab('Query Editor')
+      await click(/^Run query/)
+      return waitFor(() => !!document.querySelector('button[aria-label="Query running…"]'))
+    }
+    // RUN-7 a second Run while one runs is ignored
+    let running = await startSlow()
+    const n = sent.length
+    await focusEditor(); await press('Control+Enter')
+    await blur(); await press('Control+Enter')
+    await sleep(800)
+    check('RUN-7 a second Run (Ctrl+Enter in or outside the editor) while a query runs is ignored', running && sent.length === n, `${sent.length - n} extra request(s)`)
+    await click(/^Cancel query$/)
+    check('CAN-1 the toolbar Cancel stops the statement on the server', await waitText(/Cancelled on the server/, 15000))
+    running = await startSlow()
+    await subTab('Results')
+    await page.evaluate(() => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Cancel query')?.click())
+    check('CAN-2 Cancel query in the Results panel stops it too', running && await waitText(/Cancelled on the server/, 15000))
+    running = await startSlow()
+    await click(/^Disconnect$/)
+    const stopped = await waitFor(() => !document.querySelector('button[aria-label="Query running…"]'), null, 15000)
+    check('CAN-3 Disconnect while a query runs stops it and disconnects', running && stopped && await waitPill('Not connected'))
+  })
+
+  // ════ RESULTS GRID ════ (Direct)
+  await section('GRD — results grid', async () => {
+    await click(/^Connect$/)
+    await waitPill('Connected')
+    await setSql('select grid')
+    await sentBy(ENTRY['Run button, Editor tab'])
+    const pager = () => page.evaluate(() => [...document.querySelectorAll('span[aria-live="polite"]')].map(s => s.textContent).join('|'))
+    const firstCol = () => page.evaluate(() => [...document.querySelectorAll('tbody tr')].map(r => r.querySelector('td')?.textContent))
+    check('GRD-1 250 rows arrive, shown 100 to a page', /Showing rows 1–100 of 250/.test(await pager()), await pager())
+    await click(/^Next page$/); const p2 = await pager()
+    await click(/^Last page$/); const p3 = await pager()
+    await click(/^First page$/); const p1 = await pager()
+    check('GRD-2 Next / Last / First page', /101–200/.test(p2) && /201–250/.test(p3) && /1–100/.test(p1), `${p2} ${p3} ${p1}`)
+    const header = (name) => page.evaluateHandle((n) => [...document.querySelectorAll('th button')].find(b => b.textContent.trim() === n), name)
+    await (await header('id')).asElement().click()
+    const asc = (await firstCol())[0]
+    await (await header('id')).asElement().click()
+    const desc = (await firstCol())[0]
+    await (await header('id')).asElement().click()
+    const none = (await firstCol())[0]
+    check('GRD-3 a header click sorts ascending, then descending, then not at all', asc === '1' && desc === '250' && none === '1',
+      `${asc} ${desc} ${none}; headers ${JSON.stringify(await page.$$eval('th button', bs => bs.map(b => b.textContent.trim())))}; first row ${JSON.stringify(await page.$$eval('tbody tr:first-child td', ts => ts.map(t => t.textContent.slice(0, 10))))}`)
+    // filter grp = a
+    await page.click('button[aria-label="Filter grp"]')
+    await click(/^None$/)
+    await page.evaluate(() => [...document.querySelectorAll('label')].find(l => l.textContent.trim().startsWith('a'))?.querySelector('input').click())
+    await click(/^Done$/)
+    const filteredPager = await pager()
+    const chip = !!(await page.$('button[aria-label="Remove filter on grp"]'))
+    check('GRD-4 a value filter keeps the matching rows, shows a chip and "filtered from"', /84 rows of 250/.test(filteredPager) && chip, filteredPager)
+    // hide note, sort id descending, then export / copy what is shown
+    await click(/^Columns — /)
+    await page.evaluate(() => [...document.querySelectorAll('label')].find(l => l.textContent.trim() === 'note')?.querySelector('input').click())
+    await page.keyboard.press('Escape')
+    await (await header('id')).asElement().click()
+    await (await header('id')).asElement().click()
+    for (const f of fs.readdirSync(downloads)) fs.rmSync(path.join(downloads, f))
+    await click(/^Download CSV/)
+    let csv = ''
+    for (let t = 0; t < 50 && !csv; t++) { await sleep(100); const f = fs.readdirSync(downloads).find(n => n.endsWith('.csv')); if (f) csv = fs.readFileSync(path.join(downloads, f), 'utf8') }
+    const lines = csv.replace(/^﻿/, '').trim().split(/\r\n/)
+    check('GRD-5 Download CSV gives the rows as shown: visible columns, filtered, sorted', lines[0] === 'id,grp,long_text,doc' && lines.length === 85 && lines[1].startsWith('250,a,'), `${lines.length} lines, header ${lines[0]}, first ${lines[1]?.slice(0, 12)}`)
+    await click(/^Copy 84 rows/)
+    await sleep(300)
+    const copied = (await page.evaluate(() => navigator.clipboard.readText())).split(/\r?\n/) // Windows' clipboard gives CRLF
+    check('GRD-6 Copy gives the same rows, tab-delimited', copied[0] === 'id\tgrp\tlong_text\tdoc' && copied.length === 85 && copied[1].startsWith('250\ta\t'), `${copied.length} lines: ${JSON.stringify(copied.slice(0, 2).map(l => l.slice(0, 40)))}`)
+    await page.click('button[aria-label="Remove filter on grp"]')
+    // value viewer: click a long value, double-click a short one, JSON as a tree
+    await page.click('button[aria-label^="View full value of long_text, row 1"]')
+    const longShown = await waitFor(() => /long value long value long value long value long value \d+/.test(document.querySelector('[role="dialog"]')?.textContent || ''))
+    await page.keyboard.press('Escape')
+    await page.evaluate(() => { const td = document.querySelector('tbody tr td'); td.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+    const shortShown = await waitFor(() => /^Value of id, row 1/.test(document.querySelector('[role="dialog"]')?.getAttribute('aria-label') || ''))
+    await page.keyboard.press('Escape')
+    await page.click('button[aria-label^="View full value of doc, row 1"]')
+    const tree = await waitFor(() => !!document.querySelector('[role="dialog"] [role="radiogroup"][aria-label="View as"]'))
+    await page.keyboard.press('Escape')
+    check('GRD-7 the value viewer opens from a click on a long value, a double-click on any value, and shows JSON as a tree; Esc closes it', longShown && shortShown && tree, `long ${longShown}, short ${shortShown}, tree ${tree}`)
+    // resize by keyboard, reset; pin first column
+    const width = () => page.evaluate(() => document.querySelector('table colgroup col')?.style.width)
+    const w0 = await width()
+    await page.focus('[aria-label="Resize id (arrow keys)"]')
+    await page.keyboard.press('ArrowRight'); await page.keyboard.press('ArrowRight')
+    const w1 = await width()
+    await click(/^Columns — /)
+    await click(/Reset widths/)
+    const w2 = await width()
+    const pinnedBefore = await page.$$eval('.pinned-col', els => els.length)
+    await page.evaluate(() => [...document.querySelectorAll('label')].find(l => l.textContent.trim() === 'Pin first column')?.querySelector('input').click())
+    const pinnedAfter = await page.$$eval('.pinned-col', els => els.length)
+    await page.keyboard.press('Escape')
+    check('GRD-8 ← / → on a column edge resize it, Reset widths undoes it; Pin first column toggles the pinned column',
+      w1 !== w0 && /px$/.test(w1 || '') && w2 === w0 && pinnedBefore > 0 && pinnedAfter === 0, `widths ${w0} → ${w1} → ${w2}, pinned ${pinnedBefore} → ${pinnedAfter}`)
+  })
+
+  // ════ THEME, CONSOLE ════
+  await section('THM / LOG — theme and console', async () => {
+    await page.click('[role="radio"][aria-label="Dark theme"]')
+    const dark = await page.evaluate(() => document.documentElement.style.colorScheme)
+    await page.reload({ waitUntil: 'networkidle0' })
+    const afterReload = await page.evaluate(() => document.documentElement.style.colorScheme)
+    await page.click('[role="radio"][aria-label="Light theme"]')
+    const light = await page.evaluate(() => document.documentElement.style.colorScheme)
+    check('THM-1 Dark applies, survives a reload; Light switches back', dark === 'dark' && afterReload === 'dark' && light === 'light', `${dark} ${afterReload} ${light}`)
+    await waitText(/Still connected|expired/)
+    await click(/^Clear$/)
+    const cleared = await waitFor(() => !/Still connected|expired/.test(document.body.innerText))
+    check('LOG-1 Clear empties the console', cleared)
+  })
+
+  check('no uncaught page errors', pageErrors.length === 0, pageErrors.join(' | '))
+} catch (err) {
+  fail(err)
+} finally {
+  await stack?.stop()
+}
+console.log(failures() ? `\n${failures()} FAILED` : '\nall passed')
+process.exit(failures() ? 1 : 0)

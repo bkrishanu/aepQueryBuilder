@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { splitStatements, resolveStatements, isQsCancellable, isQueryServiceTarget } from '../src/sqlStatements.js'
+import { splitStatements, resolveStatements, isQsCancellable, isQueryServiceTarget, isFormatShortcut } from '../src/sqlStatements.js'
 
 const texts = (sql) => splitStatements(sql).map(s => s.text)
 
@@ -73,4 +73,12 @@ test('Query Service targets: AEP mode, or a Direct host on adobe.io', () => {
   assert.ok(isQueryServiceTarget('/query', {}))
   assert.ok(isQueryServiceTarget('/query/direct', { host: 'acme.platform-query.adobe.io ' }))
   assert.ok(!isQueryServiceTarget('/query/direct', { host: 'db.example.com' }))
+})
+
+test('the Format shortcut: Ctrl+Shift+F (with Shift the key reads "F"), not Ctrl+F or with Alt', () => {
+  assert.ok(isFormatShortcut({ key: 'F', ctrlKey: true, shiftKey: true }))
+  assert.ok(isFormatShortcut({ key: 'f', ctrlKey: true, shiftKey: true }))
+  assert.ok(!isFormatShortcut({ key: 'f', ctrlKey: true }))
+  assert.ok(!isFormatShortcut({ key: 'F', ctrlKey: true, shiftKey: true, altKey: true }))
+  assert.ok(!isFormatShortcut({ key: 'F', shiftKey: true }))
 })

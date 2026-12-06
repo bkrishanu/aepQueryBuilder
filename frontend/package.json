@@ -9,7 +9,8 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "test": "node --test test/*.test.js",
-    "test:e2e": "node e2e/run.mjs"
+    "test:e2e": "node e2e/run.mjs",
+    "test:behaviour": "node e2e/behaviour.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.1",

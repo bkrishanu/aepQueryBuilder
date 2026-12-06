@@ -8,76 +8,21 @@
 // The browser is found at CHROME_PATH, else at the usual Chrome / Chromium /
 // Edge install paths. Needs the backend's packages installed (cd backend && npm ci)
 // and openssl (for the fake server's certificate).
-import puppeteer from 'puppeteer-core'
-import { spawn } from 'node:child_process'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
-import { fileURLToPath } from 'node:url'
+import { makeChecker, sleep, startStack } from './harness.mjs'
 
-const FRONTEND = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const BACKEND_PORT = 4130
 const SITE_PORT = 4173
-const SITE = `http://127.0.0.1:${SITE_PORT}`
 
-const BROWSERS = [
-  process.env.CHROME_PATH,
-  '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser',
-  'C:/Program Files/Google/Chrome/Application/chrome.exe',
-  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
-  'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-]
-
-let failures = 0
-// on GitHub Actions a failure is also written as an annotation, shown on the run's page
-const annotate = (text) => { if (process.env.GITHUB_ACTIONS) console.log(`::error::${String(text).slice(0, 2000).replace(/%/g, '%25').replace(/\r?\n/g, '%0A')}`) }
-const check = (name, ok, detail = '') => {
-  if (!ok) { failures++; annotate(`FAIL ${name}${detail ? ` — ${detail}` : ''}`) }
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${!ok && detail ? `  — ${detail}` : ''}`)
-}
-const sleep = (ms) => new Promise(r => setTimeout(r, ms))
-
-/** Start a child process; resolves once `ready(output so far)` is true. */
-function start(name, cmd, args, opts, ready) {
-  const child = spawn(cmd, args, { ...opts, stdio: ['ignore', 'pipe', 'pipe'] })
-  let out = ''
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`${name} did not start:\n${out}`)), 30000)
-    const onData = (d) => {
-      out += d
-      if (ready(out)) { clearTimeout(timer); resolve({ child, output: () => out }) }
-    }
-    child.stdout.on('data', onData)
-    child.stderr.on('data', onData)
-    child.on('exit', (code) => { clearTimeout(timer); reject(new Error(`${name} exited (${code}):\n${out}`)) })
-  })
-}
-
-const children = []
-let browser
+const { check, fail, failures } = makeChecker()
+let stack
 try {
-  if (!fs.existsSync(path.join(FRONTEND, 'dist', 'index.html'))) throw new Error('No build found: run `npm run build` first.')
-  const executablePath = BROWSERS.find(p => p && fs.existsSync(p))
-  if (!executablePath) throw new Error('No Chrome, Chromium or Edge found: set CHROME_PATH.')
-
-  const backend = await start('backend', process.execPath, [path.join(FRONTEND, '..', 'backend', 'test', 'helpers', 'e2e-server.js')],
-    { env: { ...process.env, PORT: String(BACKEND_PORT) } }, (out) => /ready \d+/.test(out))
-  children.push(backend.child)
-  const pgPort = /ready (\d+)/.exec(backend.output())[1]
-
-  const preview = await start('vite preview', process.execPath,
-    [path.join(FRONTEND, 'node_modules', 'vite', 'bin', 'vite.js'), 'preview', '--host', '127.0.0.1', '--port', String(SITE_PORT), '--strictPort'],
-    { cwd: FRONTEND, env: { ...process.env, API_PROXY_TARGET: `http://127.0.0.1:${BACKEND_PORT}` } }, (out) => out.includes(String(SITE_PORT)))
-  children.push(preview.child)
-
-  const configPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'aepqb-e2e-')), 'config.json')
-  fs.writeFileSync(configPath, JSON.stringify({ API_KEY: 'e2e-client-id', CLIENT_SECRET: 'e2e-client-secret', SCOPES: 'openid, AdobeID', IMS_ORG: 'E2E@AdobeOrg' }))
+  stack = await startStack({ backendPort: BACKEND_PORT, sitePort: SITE_PORT })
+  const { site: SITE, pgPort, configPath, browser } = stack
   const password = 'e2e-direct-password'
   const connectString = `psql "sslmode=require host=127.0.0.1 port=${pgPort} dbname=dev:all user=e2e password=${password}"`
-
-  browser = await puppeteer.launch({ executablePath, headless: true, args: process.env.CI ? ['--no-sandbox'] : [] })
   const page = await browser.newPage()
   await page.setViewport({ width: 1400, height: 900 }) // wide enough for the Dataset Explorer panel
   const consoleErrors = []
@@ -597,12 +542,9 @@ try {
   const errors = consoleErrors.filter(e => !/status of 401|Failed to load resource/.test(e))
   check('no unexpected console errors', errors.length === 0, errors.join(' | '))
 } catch (err) {
-  failures++
-  annotate(`FAIL ${err.stack || err.message}`)
-  console.log(`FAIL  ${err.message}`)
+  fail(err)
 } finally {
-  await browser?.close()
-  for (const c of children) c.kill()
+  await stack?.stop()
 }
-console.log(failures ? `\n${failures} FAILED` : '\nall passed')
-process.exit(failures ? 1 : 0)
+console.log(failures() ? `\n${failures()} FAILED` : '\nall passed')
+process.exit(failures() ? 1 : 0)

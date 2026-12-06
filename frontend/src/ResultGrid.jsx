@@ -2,7 +2,7 @@ import { useState, useRef, useMemo, useLayoutEffect } from 'react'
 import { ArrowUp, ArrowDown, ArrowUpDown, ListFilter, Search, X, RotateCcw } from 'lucide-react'
 import { Popover } from './Overlay.jsx'
 import {
-  cellText, isComplex, prettyValue, distinctValues, isFilterActive, NULL_KEY,
+  cellText, isComplex, jsonValue, prettyValue, distinctValues, isFilterActive, NULL_KEY,
 } from './cellValues.js'
 
 // ─── ResultsTable ─────────────────────────────────────────────────────────────
@@ -203,7 +203,8 @@ export function ResultsTable({ columns, rows, rowOffset = 0, view, onOpenCell, o
                 const isNull = v === null || v === undefined
                 const complex = isComplex(v)
                 const text = cellText(v)
-                const viewable = complex || text.length >= VIEWER_MIN_CHARS
+                // long values, and JSON (also JSON text), open in the viewer with a click
+                const viewable = complex || text.length >= VIEWER_MIN_CHARS || jsonValue(v) !== undefined
                 const open = () => onOpenCell?.({ column: col.label, row: rowOffset + i + 1, value: v })
                 const pin = pinned && k === 0
                 return (

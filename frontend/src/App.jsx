@@ -3,7 +3,7 @@ import { Play, Square, History, ListTree, TextAlignStart } from 'lucide-react'
 import api, { SESSION_EXPIRED, DIRECT_SESSION_EXPIRED, CONNECTION_CHANGED, getServerConfig, notifySessionExpired, notifyConnectionChanged, isSessionError, isConnectionChanged } from './api.js'
 import QueryPane from './QueryPane.jsx'
 import { IconBtn } from './Button.jsx'
-import { isRunShortcut, isQueryServiceTarget, RUN_SHORTCUT, RUN_SHORTCUT_ARIA, FORMAT_SHORTCUT, FORMAT_SHORTCUT_ARIA } from './sqlStatements.js'
+import { isRunShortcut, isFormatShortcut, isQueryServiceTarget, RUN_SHORTCUT, RUN_SHORTCUT_ARIA, FORMAT_SHORTCUT, FORMAT_SHORTCUT_ARIA } from './sqlStatements.js'
 import { useTheme } from './theme.js'
 import ThemeToggle from './ThemeToggle.jsx'
 import { SessionTimer, SessionWarning } from './Session.jsx'
@@ -679,18 +679,23 @@ export default function App() {
     Object.values(paneRefs.current).forEach(r => r?.cancel())
   }
 
-  // Ctrl+Enter outside the editor (the editor handles it itself and marks the
-  // event handled). Text inputs keep their own Enter behaviour, and nothing runs
-  // while a dialog (value viewer, Explain plan) is open over the page.
+  // Ctrl+Enter and Ctrl+Shift+F outside the editor (the editor handles them
+  // itself and marks the event handled), as the Run and Format buttons announce.
+  // Text inputs keep their own keys, and nothing runs while a dialog (value
+  // viewer, Explain plan) is open over the page.
   const executeRef = useRef(handleExecute)
   useLayoutEffect(() => { executeRef.current = handleExecute })
+  const formatRef = useRef(null)
+  useLayoutEffect(() => { formatRef.current = () => paneRefs.current[activePaneId]?.format() })
   useEffect(() => {
     const onKey = (e) => {
-      if (e.defaultPrevented || e.repeat || !isRunShortcut(e)) return
+      const run = isRunShortcut(e)
+      if (e.defaultPrevented || e.repeat || !(run || isFormatShortcut(e))) return
       if (e.target.closest?.('input, textarea, select, [contenteditable="true"]')) return
       if (document.querySelector('[aria-modal="true"]')) return
       e.preventDefault()
-      executeRef.current()
+      if (run) executeRef.current()
+      else formatRef.current()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)

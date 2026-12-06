@@ -6,6 +6,7 @@
 //   two sets → two result sets in one statement
 //   dup      → two columns both named _id
 //   many     → 5 rows
+//   grid     → 250 rows: id, grp (a / b / c), note (every 5th NULL), long_text (60+ characters), doc (JSON text)
 //   dates    → date / time / timestamp / timestamptz / interval columns (+ arrays)
 //   error    → syntax error (42601) at position 1
 //   qs_syntax → Query Service syntax error: no position field, "line 1:8" in the message
@@ -75,6 +76,8 @@ function answer(sql) {
     '10:00:00+05:30', '1 day 02:03:04', '{2024-01-01,2024-12-31}', '{"2024-01-01 10:00:00.5",NULL}',
   ]])
   if (q.includes('many')) return resultSet([['n', INT4]], [[1], [2], [3], [4], [5]])
+  if (q.includes('grid')) return resultSet([['id', INT4], ['grp', TEXT], ['note', TEXT], ['long_text', TEXT], ['doc', TEXT]],
+    Array.from({ length: 250 }, (_, i) => [i + 1, 'abc'[i % 3], i % 5 === 4 ? null : `note ${i + 1}`, `${'long value '.repeat(5)}${i + 1}`, `{"k":${i + 1},"nested":{"v":"x"}}`]))
   if (q.includes('qs_syntax')) return errorResponse('42601', "ErrorCode: 42601 queryId: e2e Syntax error encountered. Reason: [line 1:8: mismatched input 'qs_syntax' expecting {<EOF>, ';'}]")
   if (q.includes('no_such_table')) return errorResponse('58000', 'ErrorCode: 08P01 queryId: e2e Unknown error encountered. Reason: [[TABLE_OR_VIEW_NOT_FOUND] The table or view `no_such_table` cannot be found. SQLSTATE: 42P01; line 3 pos 2]')
   if (q.includes('huge_failure')) return errorResponse('58000', `ErrorCode: 08P01 queryId: e2e Unknown error encountered. Reason: [${'ROW (1, 2), '.repeat(250)}END_OF_MESSAGE]`)

@@ -16,7 +16,8 @@ came from a browser walk-through of the live site with real credentials after `7
 in `c056c0d` / `8abb93f`; items 59–63 came from a full read and walk-through after that, deployed
 in `9f45876`; items 64–65 came from reading the files that read had left out, deployed in
 `953fd15`; item 66 came from the full read after that, deployed in `bc988c5`; item 67 came from the
-review after that.
+review after that, deployed in `3e2e58e`; items 68–69 came from building the behaviour matrix
+([BEHAVIOUR_MATRIX.md](BEHAVIOUR_MATRIX.md)) after that.
 
 | # | Item | Kind | Effort | Status |
 |---|------|------|--------|--------|
@@ -87,6 +88,8 @@ review after that.
 | 65 | A postgres:// URI with an IPv6 address filled the host as `[::1]`, which Connect refused | Functionality | S | **Done** |
 | 66 | Run, Ctrl+Enter or Explain with the Results tab showing ran every statement in the editor, not the one under the cursor | Functionality | S | **Done** |
 | 67 | Re-uploading the same org's config while connected disconnected the tab and cancelled its running queries without saying so | Functionality | S | **Done** |
+| 68 | Ctrl+Shift+F did nothing outside the editor, although the Format button gives it as its shortcut | Functionality | S | **Done** |
+| 69 | A short JSON value in a text column didn't open with a click, as a JSON cell does | Functionality | S | **Done** |
 
 ---
 
@@ -643,6 +646,29 @@ a running query (this fails on the code before the fix), and that another org's 
 disconnects with a message; 62 checks pass. Against the real services, a same-org re-upload
 keeps the connection and a query then runs without connecting again; the Playwright
 walk-through (55 checks) and the item 66 checks pass on this build.
+
+### 68–69. Behaviour matrix after `3e2e58e`
+
+Two reviews in a row each found one bug, so reviews had no fixed end point. Instead,
+[BEHAVIOUR_MATRIX.md](BEHAVIOUR_MATRIX.md) now lists every behaviour the README promises,
+by each way it can be triggered (Ctrl+Enter in the editor or elsewhere, the button on the
+Editor or Results tab) and each state (connected or not, running, a dialog open), with the
+test that checks each row. A new browser suite, `frontend/e2e/behaviour.mjs`
+(`npm run test:behaviour`, run in CI), has a check for every row the other tests didn't
+already cover: 71 checks. Writing it found two bugs:
+
+- **68.** **Ctrl+Shift+F** worked only with the focus in the editor. The Format button gives it
+  as its shortcut (tooltip and `aria-keyshortcuts`), and Ctrl+Enter works anywhere on the page,
+  so with the Results tab showing it did nothing. It now works wherever Ctrl+Enter does: not in
+  a text field or while a dialog is open.
+- **69.** JSON held in a text column (a `json` or `jsonb` column already arrives as an object)
+  opened the viewer only on double-click when it was shorter than 40 characters; the README
+  says a JSON cell opens with a click. Such a value is now clickable like an object, and opens
+  as a tree.
+
+Tests: both checks fail on the code before the fix. The browser test was split into a shared
+set-up (`e2e/harness.mjs`) and its checks; 62 pass. The behaviour suite's 71 checks pass, and
+so do 54 frontend and 94 backend unit tests; lint is clean.
 
 ---
 

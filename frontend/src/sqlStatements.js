@@ -143,6 +143,9 @@ export const RUN_SHORTCUT_ARIA = IS_MAC ? 'Meta+Enter Control+Enter' : 'Control+
 export const FORMAT_SHORTCUT      = IS_MAC ? '⌘ ⇧ F' : 'Ctrl+Shift+F'
 export const FORMAT_SHORTCUT_ARIA = IS_MAC ? 'Meta+Shift+F' : 'Control+Shift+F'
 
+/** True for the Format shortcut: Ctrl+Shift+F, or Cmd+Shift+F on macOS (as the editor's Mod-Shift-f). */
+export const isFormatShortcut = (e) => e.key?.toLowerCase() === 'f' && e.shiftKey && (IS_MAC ? e.metaKey : e.ctrlKey) && !e.altKey
+
 /** True for the Run shortcut: Ctrl+Enter, or Cmd+Enter on macOS. */
 export const isRunShortcut = (e) => e.key === 'Enter' && (e.ctrlKey || (IS_MAC && e.metaKey)) && !e.altKey && !e.shiftKey
 

@@ -332,7 +332,7 @@ Statements end with `;`. Semicolons inside strings, quoted identifiers, `$$` bod
 
 When several statements run, each gets its own result block marked **Success** or **Failed** (with the PostgreSQL error and its line/column). A failing statement doesn't stop the ones after it. A second Run while a query is in flight is ignored.
 
-Each tab has **Editor** and **Results** sub-tabs; Results shows a row-count badge after a query runs (or the number of result sets, red if any failed). Run, Explain and Format work from either sub-tab and go by the editor's cursor and selection, which are kept while Results shows (as is Ctrl+Z).
+Each tab has **Editor** and **Results** sub-tabs; Results shows a row-count badge after a query runs (or the number of result sets, red if any failed). Run, Explain and Format (buttons, Ctrl+Enter and Ctrl+Shift+F) work from either sub-tab and go by the editor's cursor and selection, which are kept while Results shows (as is Ctrl+Z).
 
 ---
 
@@ -357,7 +357,7 @@ All of this works on the rows already fetched — nothing re-runs the query.
 | Filter | The filter icon in a header: **Contains…** text search, plus a checklist of values with counts when the column has ≤ 100 distinct values. Active filters are highlighted in the header and listed above the grid as removable chips; the pager shows *filtered from N* |
 | Resize | Drag a header's right edge (or focus it and use ← / →). **Reset widths** in the column picker undoes it |
 | Show / hide columns | The **Columns** icon opens the column picker (search, show all, pin first column) |
-| Full value | Click a long or JSON cell, or double-click any cell. JSON and nested XDM objects / arrays open as a collapsible tree (expand / collapse all) with a raw JSON toggle and copy |
+| Full value | Click a long or JSON cell (including JSON stored as text), or double-click any cell. JSON and nested XDM objects / arrays open as a collapsible tree (expand / collapse all) with a raw JSON toggle and copy |
 
 ### Copy and download
 
@@ -410,12 +410,14 @@ A terminal-style panel at the bottom records every action with a millisecond tim
 cd backend && npm test      # API tests, ~15 s
 cd frontend && npm test     # SQL formatting, statement splitting, cell values / export
 cd frontend && npm run build && npm run test:e2e   # browser test, ~30 s
+cd frontend && npm run test:behaviour             # behaviour matrix, after the build
 ```
 
 No credentials or network access to Adobe are needed:
 
 - **`backend/test/`** loads `server.js` with Adobe's APIs replaced by a fake `axios` and talks to it over HTTP. `direct.test.js` runs against a small fake PostgreSQL server (`test/helpers/fake-postgres.js`) that speaks the wire protocol over TLS, so the real `pg` client, streaming, Cancel and the statement timeout are exercised end to end. Its certificate is generated with `openssl` when the tests start (on Windows the copy that ships with Git for Windows is used); without `openssl` those tests are skipped. `policy.test.js` resolves two public host names, so it needs DNS. `ratelimit.test.js` runs the shared rate-limit store against a fake Upstash REST server, and `runtimeout.test.js` checks `QUERY_RUN_TIMEOUT`.
 - **`frontend/test/`** tests the pure modules with Node's built-in runner.
+- **`frontend/e2e/behaviour.mjs`** checks the rows of [docs/BEHAVIOUR_MATRIX.md](docs/BEHAVIOUR_MATRIX.md): each feature through every way to trigger it (Ctrl+Enter in the editor or elsewhere, the buttons on the Editor and Results tabs) and in each state (not connected, running, a dialog open). It shares the set-up of the browser test below (`e2e/harness.mjs`).
 - **`frontend/e2e/run.mjs`** is the browser test. It serves the production build with `vite preview` (so the production security headers apply) and drives it in headless Chrome or Edge (`puppeteer-core`; the browser is found at `CHROME_PATH` or the usual install paths). The backend runs with Adobe's APIs faked and the fake PostgreSQL server behind both modes (`backend/test/helpers/e2e-server.js`), so the backend's packages must be installed too. It checks the headers and Content-Security-Policy, AEP upload / Load Sandboxes / Connect, the Dataset Explorer (datasets, merge-policy groups, schemas, Refresh, switching sandboxes), Format and a query run, both connections surviving a reload, Forget and Disconnect ending the session (a copied cookie is refused), Connect right after Disconnect on a slow network, that the app refuses to load in another site's frame, that it still renders when the browser blocks site storage, that date and time values show as the database wrote them, that a connection changed in another browser tab (Direct and AEP) is refused rather than used, that an idle second browser tab doesn't overwrite saved SQL and a query tab added in another browser tab is kept (and, past 10 tabs, the ones open in the saving browser tab), that closing a background query tab keeps the current one, that closing a query tab with a running query cancels it with its statement, that profiles saved in two browser tabs are all kept and history and the theme follow another browser tab, that a session renewed in another browser tab keeps this tab connected, that a tab that isn't connected picks up another org signed in elsewhere, that Forget / Upload and the mode switch are locked while sandboxes load or Connect runs, that an open dialog keeps Tab inside it and doesn't let Ctrl+Enter run the query behind it, and that a page left open across a deploy says a newer version is live (Format, the Dataset Explorer) instead of blaming the connection or failing as a whole, that after a network error the Dataset Explorer loads again with Try again, and that Query Service errors (place and SQLSTATE written only in the message) are located and marked in the editor, with long messages cut short.
 
 **CI.** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the backend lint and tests, the frontend lint, tests and build, and the browser test on every push to `master` and on pull requests. To keep a commit that fails CI from going live, turn on Vercel's Deployment Checks (see [Deploying](#deploying-to-vercel)).

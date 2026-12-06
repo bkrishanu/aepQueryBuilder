@@ -75,3 +75,6 @@ jobs:
       # with Adobe's APIs and PostgreSQL faked by the backend's test helpers.
       - run: npm run test:e2e
         working-directory: frontend
+      # Every row of docs/BEHAVIOUR_MATRIX.md: each feature by each entry point and state
+      - run: npm run test:behaviour
+        working-directory: frontend
