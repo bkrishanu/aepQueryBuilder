@@ -1060,7 +1060,9 @@ function Pager({ first, shown, total, fetched = total, page, pageCount, truncate
 // A long message (see clipMessage) is cut short until "Show more".
 export function ErrorPanel({ title, message, code, hint, action, tone = 'error' }) {
   const warn = tone === 'warn'
-  const [full, setFull] = useState(false)
+  // the message shown in full (a new message starts cut short again)
+  const [fullFor, setFullFor] = useState(null)
+  const full = fullFor === message
   const clipped = clipMessage(message)
   return (
     <div role="alert" className={`rounded-lg border px-4 py-3 text-sm ${warn ? 'border-amber-200 bg-amber-50/70' : 'border-rose-200 bg-rose-50/70'}`}>
@@ -1075,7 +1077,7 @@ export function ErrorPanel({ title, message, code, hint, action, tone = 'error' 
           {clipped && (
             <button
               type="button"
-              onClick={() => setFull(f => !f)}
+              onClick={() => setFullFor(full ? null : message)}
               aria-expanded={full}
               className={`mt-1 text-xs font-semibold hover:underline ${warn ? 'text-amber-700' : 'text-rose-700'}`}
             >

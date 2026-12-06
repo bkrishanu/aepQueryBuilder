@@ -202,9 +202,14 @@ const ERROR_CLASS_CODES = {
   SCHEMA_NOT_FOUND: '3F000',
 }
 
-/** The SQLSTATE a Query Service message states, or undefined. */
+/**
+ * The SQLSTATE a Query Service message states, or undefined. The last
+ * "SQLSTATE: …" is Query Service's own (it ends the message); an earlier one
+ * can be the user's SQL echoed back. The error class opens the reason, before
+ * any echoed SQL, so the first known one is used.
+ */
 function codeFromMessage(message) {
-  const stated = /\bSQLSTATE:\s*([0-9A-Z]{5})\b/.exec(message)
+  const stated = [...message.matchAll(/\bSQLSTATE:\s*([0-9A-Z]{5})\b/g)].pop()
   if (stated) return stated[1]
   for (const m of message.matchAll(/\[([A-Z][A-Z_]+)(?:\.[A-Z_]+)?\]/g)) {
     if (ERROR_CLASS_CODES[m[1]]) return ERROR_CLASS_CODES[m[1]]
@@ -212,9 +217,14 @@ function codeFromMessage(message) {
   return undefined
 }
 
-/** 1-based character position in `statement` that a Query Service message points at, or undefined. */
+/**
+ * 1-based character position in `statement` that a Query Service syntax error
+ * points at, or undefined. Only Query Service's own form counts — "Reason:
+ * [line 2:3: …" — so text such as a user's RAISE EXCEPTION 'line 2:5' on
+ * plain PostgreSQL is never taken for a place.
+ */
 function positionFromMessage(message, statement) {
-  const at = /\bline (\d+):(\d+)\b/.exec(message)
+  const at = /\[line (\d+):(\d+): /.exec(message)
   if (!at) return undefined
   const line = +at[1], col = +at[2] // col: 1-based
   const lines = statement.split('\n')

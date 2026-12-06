@@ -341,6 +341,7 @@ Each tab has **Editor** and **Results** sub-tabs; Results shows a row-count badg
 - Header shows the row count, column count and execution time. Statements that return no columns (`SET`, `CREATE`, `INSERT` …) show the command and rows affected.
 - When several statements run, each gets its own block with a **Success** / **Failed** chip and the statement text, under a summary line (`3 statements · 2 succeeded · 1 failed`).
 - A failed statement shows the PostgreSQL error, the line and column it points at, and any hint. Query Service often writes the place (`line 2:3`) and the real SQLSTATE only in the message; they are read from there. A message longer than 600 characters or 10 lines is cut short with **Show more**. Statements after it still run; if the connection itself drops, the rest are marked **Skipped**.
+- Values are shown as the database sends them: big integers and decimals keep every digit, dates and timestamps their exact text. Query Service sends `binary` columns as NULL even when they hold a value; use `hex(col)` or `base64(col)` to see them.
 - A cancelled run shows **Query cancelled**; a run that couldn't start (auth, connection) shows **Query failed** with the reason.
 - Up to **5 columns** share the full width; more columns get a fixed width with horizontal scrolling.
 - Up to **20 rows** are visible; more rows scroll vertically with a sticky header.

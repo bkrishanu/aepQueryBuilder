@@ -12,7 +12,8 @@ that, deployed in `e3086b4`; items 44–46 came from a full read after `e3086b4`
 `6213251`; items 47–49 came from the review after that, deployed in `cc4b2e8`; items 50–52 came
 from the review after that, deployed in `d4b9ea6`; items 53–55 came from a full read after that, deployed in
 `28c8a55`; the review after that found no bugs (see "Review after `28c8a55`" below); items 56–58
-came from a browser walk-through of the live site with real credentials after `74e61e8`.
+came from a browser walk-through of the live site with real credentials after `74e61e8`, deployed
+in `c056c0d` / `8abb93f`; items 59–63 came from a full read and walk-through after that.
 
 | # | Item | Kind | Effort | Status |
 |---|------|------|--------|--------|
@@ -74,6 +75,11 @@ came from a browser walk-through of the live site with real credentials after `7
 | 56 | With Query Service, a SQL error was never located: no line and column, no **Show in editor**, no mark in the editor | Functionality | S | **Done** |
 | 57 | Unknown tables and columns were reported as SQLSTATE 58000, a server failure (HTTP 500), instead of an error in the SQL | Functionality | S | **Done** |
 | 58 | A very long error message (Query Service can echo the whole statement) filled the result panel and the console | Usability | S | **Done** |
+| 59 | The real SQLSTATE was read from the first "SQLSTATE: …" in a message, which could be the user's SQL echoed back | Functionality | S | **Done** |
+| 60 | Any "line L:C" in an error message was taken for a place, e.g. a user's own RAISE EXCEPTION text on plain PostgreSQL | Functionality | S | **Done** |
+| 61 | Query Service sends `binary` columns as NULL; nothing said so | Docs | S | **Done** |
+| 62 | An error panel left expanded with Show more stayed expanded for the next long message | Usability | S | **Done** |
+| 63 | Query history that browser storage held in a damaged form stopped every later history save | Robustness | S | **Done** |
 
 ---
 
@@ -535,6 +541,39 @@ and a later line, unknown column and table, a place outside the statement, `line
 used, a server failure that stays 500, the standard fields taking precedence), 48 frontend; the
 browser test (57 checks) adds a Query Service syntax error located and marked in the editor, an
 unknown table shown as 42P01 with no place, and a long message cut short with Show more.
+
+### 59–63. Full read and walk-through after `8abb93f`
+
+The whole backend and the frontend code changed since the last full read were read again, and
+Query Service was asked directly how it reports errors and values: statements with leading
+line and block comments, inline comments, tabs, a `;` inside a string, accented characters and
+emoji, an error at the end of input; and bigint, decimal, double, boolean, date, timestamp,
+array, struct, map and binary values, plus a 10,050-row result. Error places were right in
+every case (Query Service counts columns in UTF-16 units, as the browser does), values arrive
+exactly as written, and the 10,000-row cap marks the result as cut short.
+
+- **59.** The real SQLSTATE was read from the first `SQLSTATE: …` in a message. Query Service's
+  own comes last; an earlier one can be a string in the user's SQL echoed back, which could turn
+  a server failure into "an error in your SQL". The last one is used now.
+- **60.** Any `line L:C` in an error message was read as a place. Only Query Service's own form,
+  `[line L:C: …` at the start of the reason, is read now, so a user's `RAISE EXCEPTION 'line 2:5'`
+  on plain PostgreSQL no longer marks line 2 in the editor.
+- **61.** Query Service sends `binary` columns as NULL even when they hold a value (`isnull` is
+  false, `hex()` works). The README says so and suggests `hex(col)` or `base64(col)`.
+- **62.** An error panel opened with **Show more** stayed open when it showed the next long
+  message. It now starts cut short again for each new message.
+- **63.** If the saved query history held something other than a list for a target (damaged
+  browser storage), dropping the least recently used target threw, and no history was saved
+  again. Such a target now counts as the oldest and is dropped.
+
+The live checks (`live-full`) now also check error places and codes against the real service:
+a syntax error on line 2, an unknown table (42P01, no place) and an unknown column (42703, no
+place).
+
+Tests: 94 backend (an echoed "SQLSTATE: …" before Query Service's own; a user's "line 2:5" text
+not taken for a place), 51 frontend (query history, including damaged storage — it fails on the
+code before the fix); the browser test's 57 checks pass, and the Playwright walk-through (55
+checks) and the other browser checks pass on this build against the real Query Service.
 
 ---
 

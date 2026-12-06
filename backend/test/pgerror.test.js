@@ -77,3 +77,18 @@ test('errors that are not from the database are left alone', () => {
   assert.strictEqual(pgErrorInfo(err, 'select 1').position, undefined)
   assert.strictEqual(pgErrorInfo(err, 'select 1').code, undefined)
 })
+
+test('the last "SQLSTATE: …" is the one used: an earlier one can be the user\'s SQL echoed back', () => {
+  const stmt = "select 'SQLSTATE: 42000' as x from t"
+  const err = dbError('58000', "ErrorCode: 08P01 Reason: [internal failure while running select 'SQLSTATE: 42000' as x from t. SQLSTATE: XX000]")
+  const info = pgErrorInfo(err, stmt)
+  assert.strictEqual(info.code, 'XX000')
+  assert.strictEqual(info.httpStatus, 500)
+})
+
+test('only Query Service\'s "[line L:C: " form is read: a user\'s own text is not taken for a place', () => {
+  const raised = dbError('P0001', 'check failed at line 2:5 of the input')
+  assert.strictEqual(pgErrorInfo(raised, 'select 1;\nselect 2 as abcdef').position, undefined)
+  const qs = dbError('42601', "ErrorCode: 42601 Reason: [line 2:1: mismatched input 'from']")
+  assert.strictEqual(pgErrorInfo(qs, 'select 1 as a,\nfrom').position, 16)
+})

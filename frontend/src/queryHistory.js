@@ -31,7 +31,8 @@ function writeTarget(target, list) {
   else delete all[target]
   const targets = Object.keys(all)
   if (targets.length > MAX_TARGETS) {
-    const lastUsed = (t) => all[t][0]?.executedAt || 0
+    // (a target holding something other than a list — damaged storage — counts as oldest)
+    const lastUsed = (t) => (Array.isArray(all[t]) && all[t][0]?.executedAt) || 0
     targets.sort((a, b) => lastUsed(a) - lastUsed(b))
       .slice(0, targets.length - MAX_TARGETS)
       .forEach(t => { delete all[t] })
