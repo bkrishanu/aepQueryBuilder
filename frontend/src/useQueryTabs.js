@@ -62,26 +62,45 @@ export function useQueryTabs() {
   // ── tab persistence ──────────────────────────────────────────────────────
   // Saved on every tab change, shortly after typing stops, and when the page
   // is hidden or closed. Only names, SQL, order and the active tab are kept.
-  // Several browser tabs of the app share one saved copy, so:
+  // Several browser tabs of the app share one saved copy, so each one saves
+  // only what changed in it, applied to the copy as it is now:
   //   - a browser tab writes only when something changed in it since it last
   //     saved — an idle one (closed last, say) never overwrites the others' work;
-  //   - SQL of a query tab not edited here is taken from the saved copy, so
-  //     edits another browser tab saved to it are kept.
+  //   - query tabs added in another browser tab are kept, and ones closed there
+  //     stay closed; tabs added here are appended, tabs closed here removed;
+  //   - SQL and names come from the saved copy unless edited or renamed here.
   const tabsRef = useRef({ panes, activePane })
   useLayoutEffect(() => { tabsRef.current = { panes, activePane } })
   const persistTimer = useRef(0)
   const dirty = useRef(false)          // changes not saved yet
-  const edited = useRef(new Set())     // pane ids whose SQL was edited in this browser tab
+  // pane ids this browser tab changed: SQL edited, renamed, added, closed
+  const edited = useRef(new Set())
+  const renamed = useRef(new Set())
+  const created = useRef(new Set(savedTabs ? [] : panes.map(p => p.id)))
+  const closed = useRef(new Set())
   const persistTabs = useCallback(() => {
     clearTimeout(persistTimer.current)
     if (!dirty.current) return
     dirty.current = false
-    const stored = loadSavedTabs()?.sql ?? {}
     const { panes: ps, activePane: active } = tabsRef.current
-    const sqlOf = (id) => (edited.current.has(id) || !(id in stored) ? paneSql.current[id] ?? '' : stored[id])
+    const stored = loadSavedTabs()
+    const mine = new Map(ps.map(p => [p.id, p]))
+    const changedHere = (id) => created.current.has(id) || edited.current.has(id) || renamed.current.has(id)
+    let list = ps
+    if (stored) {
+      list = stored.panes
+        .filter(p => !closed.current.has(p.id))
+        .map(p => (renamed.current.has(p.id) && mine.has(p.id) ? mine.get(p.id) : p))
+      // tabs added here, or changed here after another browser tab closed them
+      for (const p of ps) if (changedHere(p.id) && !list.some(q => q.id === p.id)) list.push(p)
+      list = list.slice(0, MAX_PANES).map((p, i) => (p.custom ? p : { ...p, label: `Query ${i + 1}` }))
+    }
+    const storedSql = stored?.sql ?? {}
+    const sqlOf = (id) => (edited.current.has(id) || !(id in storedSql) ? paneSql.current[id] ?? '' : storedSql[id])
+    const activeId = ps[active]?.id
     saveJSON(STORAGE_KEYS.tabs, {
-      tabs: ps.map(p => ({ id: p.id, name: p.label, custom: !!p.custom, sql: sqlOf(p.id) })),
-      active,
+      tabs: list.map(p => ({ id: p.id, name: p.label, custom: !!p.custom, sql: sqlOf(p.id) })),
+      active: Math.max(0, list.findIndex(p => p.id === activeId)),
     })
   }, [])
   // the tab list or active tab changed here (not just loaded)
@@ -109,6 +128,7 @@ export function useQueryTabs() {
   const handleAddPane = () => {
     if (panes.length >= MAX_PANES) return
     const newPane = { id: Date.now(), label: `Query ${panes.length + 1}`, custom: false }
+    created.current.add(newPane.id)
     const newPanes = [...panes, newPane]
     setPanes(newPanes)
     setActivePane(newPanes.length - 1)
@@ -117,6 +137,7 @@ export function useQueryTabs() {
   const handleClosePane = (idx) => {
     if (panes.length === 1) return // always keep at least one
     const pane = panes[idx]
+    closed.current.add(pane.id)
     delete paneRefs.current[pane.id]
     delete paneSql.current[pane.id]
     setRunningPanes(prev => { const next = { ...prev }; delete next[pane.id]; return next })
@@ -138,6 +159,7 @@ export function useQueryTabs() {
     setRenaming(null)
     if (renameCancelled.current) return
     const name = value.trim().slice(0, MAX_TAB_NAME)
+    renamed.current.add(id)
     setPanes(ps => ps.map((p, i) => {
       if (p.id !== id) return p
       return name ? { ...p, label: name, custom: true } : { ...p, label: `Query ${i + 1}`, custom: false }

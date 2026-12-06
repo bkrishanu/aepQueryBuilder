@@ -6,7 +6,8 @@ Last review: 2026-12-06, after the open-item fixes
 No open bugs or security issues; one accepted trade-off is left. Items 1–11 were deployed in
 `6082d4b` and `5e9d003`, items 12–15 in `a8cb02f`, all checked on the live site; items 16–18
 in `144d5cc` / `6ae9e81`; items 19–20 in `87ea638`; items 21–23 in `bf934f5`; item 24 in `2feb877`; items 25–32 came
-from a full read of the whole codebase after that and are fixed.
+from a full read of the whole codebase after that, deployed in `debd4e6`; items 33–40 came from a
+second full read after `debd4e6` and are fixed.
 
 | # | Item | Kind | Effort | Status |
 |---|------|------|--------|--------|
@@ -42,6 +43,14 @@ from a full read of the whole codebase after that and are fixed.
 | 30 | Re-uploading another org's config while connected left queries running | Functionality | S | **Done** |
 | 31 | The console kept every line, slowing long sessions | Performance | S | **Done** |
 | 32 | A statement-timeout cancel could stop the next statement | Robustness | S | **Done** |
+| 33 | A tab not connected got stuck after another browser tab signed in to another org | Functionality | S | **Done** |
+| 34 | Switching mode while Connect was in progress marked the new mode connected | Safety | S | **Done** |
+| 35 | A query tab added in one browser tab was lost when another browser tab saved | Data loss | M | **Done** |
+| 36 | Forget or Upload while sandboxes loaded showed the old org's list | Functionality | S | **Done** |
+| 37 | Closing a query tab didn't cancel a running Query Service `INSERT INTO` / CTAS | Functionality | S | **Done** |
+| 38 | Calls to Adobe's APIs had no time limit | Robustness | S | **Done** |
+| 39 | A session renewed in another browser tab still expired in this one | Functionality | S | **Done** |
+| 40 | Copy in the results grid failed silently on plain http | Functionality | S | **Done** |
 
 ---
 
@@ -290,6 +299,53 @@ app was checked for error paths, races, several browser tabs, storage, security 
 Tests: 76 backend, 39 frontend; the browser test (38 checks) covers date values, a
 connection changed in another browser tab (Direct and AEP), two browser tabs saving SQL,
 and closing a background query tab.
+
+### 33–40. Second full review after `debd4e6`
+
+Every source file was read again (backend, frontend, configuration, CI), then error paths,
+races, several browser tabs, storage, security and limits were checked. Items 33–36 were
+reproduced in a browser against the browser test's fake backend before fixing.
+
+- **33.** The "connection changed in another browser tab" signal was acted on only by a
+  connected tab. A tab that had a config uploaded but wasn't connected kept showing the
+  old org, and every Load Sandboxes or Connect was refused with that message until the
+  config was uploaded again. In AEP mode the signal is now handled whether or not the tab is
+  connected: the tab shows the org the session now holds, and the refused request doesn't
+  also report an error of its own.
+- **34.** The AEP API / Direct Connection switch was locked only while connected. Switched
+  during Connect, the old Connect then marked the new mode "Connected" without connecting
+  it; started in AEP mode, queries could then run on whatever Direct connection the cookie
+  held. The switch is locked while connecting, and a Connect made obsolete (by a mode switch,
+  or another org signing in) is ignored when it finishes.
+- **35.** Item 26 kept the SQL of existing query tabs, but each browser tab still saved its
+  whole list of tabs: a tab added (and typed in) in browser tab B was dropped when browser
+  tab A saved. Each browser tab now applies only its own changes to the saved copy: tabs it
+  added are appended, tabs it closed removed, its renames and edits applied, and tabs added
+  or closed elsewhere left as they are.
+- **36.** Forget, or uploading another config, while Load Sandboxes was in flight let the old
+  org's sandboxes and tenant appear afterwards — with no session, or under the new org.
+  Forget and Upload are locked while sandboxes load (and Load Sandboxes while a config is
+  being verified), and a list that arrives for a session that has since been reset is ignored.
+- **37.** Closing a query tab sent a cancel without the running statement, so the Query
+  Service API cancel was skipped ("No statement given") and an `INSERT INTO` / `CREATE
+  TABLE AS` kept running. The statement is now sent, as Cancel and Disconnect already did.
+- **38.** None of the 11 calls to Adobe's APIs had a time limit, so a hung endpoint kept
+  Connect or Load Sandboxes spinning (fields locked) until the host stopped the function at
+  300 s. Each call now gives up after 30 s with *Adobe's API did not answer within 30 s*.
+- **39.** The session countdown used this browser tab's copy of the expiry. After a renewal
+  in another browser tab (same org) this tab still warned, then reset itself as expired.
+  The warning and the reset now first ask the server; a renewed session is picked up.
+- **40.** Copy in the results grid and the value viewer used `navigator.clipboard` only,
+  which browsers offer just on https and localhost, so on plain http it failed with an error
+  in the browser console only. It now falls back to the copy method the Dataset Explorer
+  already had (shared in `clipboard.js`) and says in the console when copying isn't allowed.
+
+Tests: 77 backend (every Adobe call has the time limit; a timeout reads as one), 39 frontend;
+the browser test (45 checks) adds: a session renewed in another browser tab, an idle tab
+picking up another org, Forget and Upload locked while sandboxes load, the mode switch locked
+while connecting, closing a query tab cancels with its statement, and a query tab added in
+another browser tab kept. #38 was also checked against the real Adobe APIs; #40 needs a
+plain-http page, which the browser test doesn't serve.
 
 ---
 

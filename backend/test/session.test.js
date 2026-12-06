@@ -28,12 +28,12 @@ function defaultRoutes() {
 }
 const fakeAxios = {
   post(url, body, opts) {
-    calls.push({ method: 'POST', url, headers: opts?.headers, body })
+    calls.push({ method: 'POST', url, headers: opts?.headers, body, timeout: opts?.timeout })
     if (url.includes('/ims/token')) return routes.token(body)
     return Promise.reject(new Error(`unexpected POST ${url}`))
   },
   get(url, opts) {
-    calls.push({ method: 'GET', url, headers: opts?.headers })
+    calls.push({ method: 'GET', url, headers: opts?.headers, timeout: opts?.timeout })
     if (url.endsWith('/sandbox-management/sandboxes')) return routes.sandboxes()
     if (url.includes('/sandbox-management/sandboxes/')) return routes.sandbox(url)
     if (url.endsWith('/query/connection_parameters')) return routes.connectionParameters()
@@ -357,6 +357,20 @@ test('AEP routes refuse a missing or non-text sandbox name before calling Adobe'
     assert.equal(r.status, 400, `${route} ${JSON.stringify(body)}`)
     assert.equal(calls.length, 0, route)
   }
+})
+
+test('every Adobe API call has a time limit, and a timeout reads as one', async () => {
+  const { ADOBE_TIMEOUT_MS, adobeErrorMessage } = require('../lib/aep')
+  await ensureSession()
+  assert.equal((await api.request('POST', '/sandboxes', {})).status, 200)
+  assert.equal((await api.request('POST', '/connect', { SANDBOX_NAME: 'dev' })).status, 200)
+  await api.request('POST', '/session', CONFIG) // the token call
+  assert.ok(calls.length >= 5)
+  for (const c of calls) assert.equal(c.timeout, ADOBE_TIMEOUT_MS, `${c.method} ${c.url}`)
+  const timedOut = Object.assign(new Error('timeout of 30000ms exceeded'), { code: 'ECONNABORTED' })
+  assert.match(adobeErrorMessage(timedOut), /did not answer within 30 s/)
+  // a database connection error keeps its own message
+  assert.equal(adobeErrorMessage(Object.assign(new Error('connect ETIMEDOUT 10.0.0.1:80'), { code: 'ETIMEDOUT' })), 'connect ETIMEDOUT 10.0.0.1:80')
 })
 
 test('only INSERT INTO and CTAS go to the Query Service cancel API; leading comments are skipped as Query Service reads them', () => {

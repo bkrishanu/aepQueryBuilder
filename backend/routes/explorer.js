@@ -2,7 +2,7 @@
 const express = require('express')
 const axios = require('axios')
 const { requireSession } = require('../lib/session')
-const { isSandboxName, getAccessToken, aepHeaders, adobeErrorMessage } = require('../lib/aep')
+const { ADOBE_TIMEOUT_MS, isSandboxName, getAccessToken, aepHeaders, adobeErrorMessage } = require('../lib/aep')
 
 const router = express.Router()
 
@@ -88,7 +88,7 @@ async function fetchMergePolicies(ids, ctx, signal) {
       try {
         const r = await axios.get(
           `https://platform.adobe.io/data/core/ups/config/mergePolicies/${encodeURIComponent(id)}`,
-          { headers: { Accept: 'application/json', ...aepHeaders(ctx) }, signal }
+          { headers: { Accept: 'application/json', ...aepHeaders(ctx) }, signal, timeout: ADOBE_TIMEOUT_MS }
         )
         out[id] = { name: r.data?.name || id, default: r.data?.default === true, isActiveOnEdge: r.data?.isActiveOnEdge === true }
       } catch (err) {
@@ -208,6 +208,7 @@ router.post('/api/datasets', requireSession, async (req, res) => {
         params: { limit: CATALOG_PAGE_SIZE, start },
         headers: { Accept: 'application/json', ...aepHeaders({ token, API_KEY, IMS_ORG, SANDBOX_NAME }) },
         signal,
+        timeout: ADOBE_TIMEOUT_MS,
       })
       const entries = Object.entries(r.data || {})
       if (entries.length === 0) break
@@ -261,6 +262,7 @@ router.post('/api/schema', requireSession, async (req, res) => {
           Accept: 'application/vnd.adobe.xed-full+json; version=1',
           ...aepHeaders({ token, API_KEY, IMS_ORG, SANDBOX_NAME }),
         },
+        timeout: ADOBE_TIMEOUT_MS,
       }
     )
     res.json({ schemaId, title: r.data?.title || '', fields: extractFields(r.data?.properties) })

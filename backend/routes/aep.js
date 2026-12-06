@@ -2,7 +2,7 @@
 const express = require('express')
 const axios = require('axios')
 const { requireSession } = require('../lib/session')
-const { isSandboxName, getAccessToken, tenantFromHost, aepHeaders, adobeErrorMessage, firstSentence } = require('../lib/aep')
+const { ADOBE_TIMEOUT_MS, isSandboxName, getAccessToken, tenantFromHost, aepHeaders, adobeErrorMessage, firstSentence } = require('../lib/aep')
 const { MAX_STATEMENTS, withPgClient } = require('../lib/pg')
 const { clientAbortSignal, statementsFromBody, executeQueryRequest } = require('../lib/queryRun')
 
@@ -33,6 +33,7 @@ router.post('/api/sandboxes', requireSession, async (req, res) => {
             'x-gw-ims-org-id': IMS_ORG,
             'x-sandbox-name': 'prod',
           },
+          timeout: ADOBE_TIMEOUT_MS,
         }
       )
     } catch (err) {
@@ -67,6 +68,7 @@ router.post('/api/sandboxes', requireSession, async (req, res) => {
             'x-gw-ims-org-id': IMS_ORG,
             'x-sandbox-name': 'prod',
           },
+          timeout: ADOBE_TIMEOUT_MS,
         }
       )
       tenant = tenantFromHost(cpRes.data.host)
@@ -108,6 +110,7 @@ router.post('/api/connect', requireSession, async (req, res) => {
           'x-gw-ims-org-id': IMS_ORG,
           'x-sandbox-name': SANDBOX_NAME,
         },
+        timeout: ADOBE_TIMEOUT_MS,
       }
     )
 
@@ -121,6 +124,7 @@ router.post('/api/connect', requireSession, async (req, res) => {
           'x-gw-ims-org-id': IMS_ORG,
           'x-sandbox-name': SANDBOX_NAME,
         },
+        timeout: ADOBE_TIMEOUT_MS,
       }
     )
 
@@ -157,7 +161,7 @@ router.post('/api/query', requireSession, async (req, res) => {
     const token = await getAccessToken({ API_KEY, CLIENT_SECRET, SCOPES })
     const cpRes = await axios.get(
       'https://platform.adobe.io/data/foundation/query/connection_parameters',
-      { headers: aepHeaders({ token, API_KEY, IMS_ORG, SANDBOX_NAME }), signal }
+      { headers: aepHeaders({ token, API_KEY, IMS_ORG, SANDBOX_NAME }), signal, timeout: ADOBE_TIMEOUT_MS }
     )
     const { host, port, dbName, username, token: pgToken } = cpRes.data
     return { host, port, database: dbName, user: username, password: pgToken }

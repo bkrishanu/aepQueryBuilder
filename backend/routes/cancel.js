@@ -2,7 +2,7 @@
 const express = require('express')
 const axios = require('axios')
 const { SESSION_KEY, unseal, readSession, sessionMisconfigured } = require('../lib/session')
-const { getAccessToken, aepHeaders, adobeErrorMessage } = require('../lib/aep')
+const { ADOBE_TIMEOUT_MS, getAccessToken, aepHeaders, adobeErrorMessage } = require('../lib/aep')
 const { sendCancelRequest } = require('../lib/pg')
 const { CANCEL_AAD } = require('../lib/queryRun')
 
@@ -56,6 +56,7 @@ async function cancelViaQueryApi(creds, sandbox, statement, startedAt, isAborted
       // excludeHidden=false: queries from Postgres clients count as "non-user
       // driven" and are hidden from the default listing
       params: { orderby: '-created', limit: 50, property: `created>=${since}`, excludeHidden: false },
+      timeout: ADOBE_TIMEOUT_MS,
     })
     queries = Array.isArray(list.data?.queries) ? list.data.queries : []
     const sameSql = queries.filter(q => normalizeSql(q.request?.sql).toLowerCase() === target)
@@ -67,7 +68,7 @@ async function cancelViaQueryApi(creds, sandbox, statement, startedAt, isAborted
       await axios.patch(
         `https://platform.adobe.io/data/foundation/query/queries/${encodeURIComponent(running.id)}`,
         { op: 'cancel' },
-        { headers: { ...headers, 'Content-Type': 'application/json' } }
+        { headers: { ...headers, 'Content-Type': 'application/json' }, timeout: ADOBE_TIMEOUT_MS }
       )
       return { cancelled: true, queryId: running.id, state: running.state, attempts: attempt, scanned: queries.length }
     }

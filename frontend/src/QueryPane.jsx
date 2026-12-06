@@ -14,6 +14,7 @@ import { useResultView } from './resultView.js'
 import { C } from './tokens.js'
 import { cellText, jsonValue, prettyValue, tsvField, toCSV, toJSON, downloadFile, exportFileName } from './cellValues.js'
 import { splitStatements, RUN_SHORTCUT, isQsCancellable, isQueryServiceTarget } from './sqlStatements.js'
+import { copyText } from './clipboard.js'
 // sql-formatter is only needed once someone formats, so it is loaded on first use
 let sqlFormatModule = null
 const loadSqlFormat = () => (sqlFormatModule ??= import('./sqlFormat.js').catch(err => {
@@ -149,14 +150,17 @@ const QueryPane = forwardRef(function QueryPane({
     return () => clearTimeout(t)
   }, [copiedKey])
 
+  // the cancel request for `run`: its token and the statement running now, which
+  // the Query Service API needs to find it (INSERT INTO / CREATE TABLE AS)
+  const cancelBody = (run) => ({
+    token: run.token,
+    statement: run.current ? run.statements[run.current.index] : undefined,
+    startedAt: run.current?.startedAt,
+  })
+
   const sendCancel = (run) => {
-    const cur = run.current
-    run.cancelSentFor = cur?.index ?? -1
-    api.post('/query/cancel', {
-      token: run.token,
-      statement: cur ? run.statements[cur.index] : undefined,
-      startedAt: cur?.startedAt,
-    })
+    run.cancelSentFor = run.current?.index ?? -1
+    api.post('/query/cancel', cancelBody(run))
       .then(({ data }) => {
         addLog(data.sent ? 'info' : 'warn', data.sent
           ? 'Postgres cancel request delivered to the database server.'
@@ -229,10 +233,12 @@ const QueryPane = forwardRef(function QueryPane({
     run.timer = setTimeout(() => run.ac.abort(), CANCEL_CONFIRM_MS)
   }
 
-  // closing the pane mid-run cancels it and stops background reads
+  // closing the pane mid-run cancels it — the statement goes along, so a Query
+  // Service INSERT INTO / CTAS is cancelled through its API too — and stops
+  // background reads
   useEffect(() => () => {
     const run = runRef.current
-    if (run?.token) api.post('/query/cancel', { token: run.token }).catch(() => {})
+    if (run?.token) api.post('/query/cancel', cancelBody(run)).catch(() => {})
     run?.ac.abort()
     detachedRef.current.forEach(r => r.ac.abort())
   }, [])
@@ -330,12 +336,11 @@ const QueryPane = forwardRef(function QueryPane({
       labels.map(tsvField).join('\t'),
       ...rows.map(r => r.map(tsvField).join('\t')),
     ]
-    navigator.clipboard.writeText(lines.join('\n'))
-      .then(() => {
-        setCopiedKey(key)
-        addLog('info', `${plural(rows.length, 'row')} copied to clipboard (tab-delimited).`)
-      })
-      .catch(err => addLog('error', `Copy failed: ${err.message}`))
+    copyText(lines.join('\n')).then(ok => {
+      if (!ok) { addLog('error', 'Copy failed — the browser did not allow access to the clipboard.'); return }
+      setCopiedKey(key)
+      addLog('info', `${plural(rows.length, 'row')} copied to clipboard (tab-delimited).`)
+    })
   }
 
   // Downloads the displayed rows as CSV or JSON, built in the browser.
@@ -675,7 +680,7 @@ function CopyIconBtn({ text, label = 'Copy', align = 'end' }) {
       icon={copied ? Check : Copy}
       iconClassName={copied ? 'text-emerald-600' : ''}
       label={copied ? 'Copied' : label}
-      onClick={() => navigator.clipboard.writeText(text).then(() => setCopied(true)).catch(() => {})}
+      onClick={() => copyText(text).then(ok => { if (ok) setCopied(true) })}
       align={align}
     />
   )

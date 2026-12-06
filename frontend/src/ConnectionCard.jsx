@@ -8,7 +8,7 @@ import { CardTitle } from './ui.jsx'
  * Direct Connection switch, and a body (the mode's form, as children) that
  * collapses while connected.
  */
-export default function ConnectionCard({ connMode, onModeChange, connStatus, configOpen, onToggleOpen, subtitle, handleDisconnect, children }) {
+export default function ConnectionCard({ connMode, onModeChange, connStatus, connecting = false, configOpen, onToggleOpen, subtitle, handleDisconnect, children }) {
   return (
 
     <section className={`${C.cardBg} rounded-2xl border ${C.cardBorder} shadow-sm p-4 sm:p-6`}>
@@ -21,7 +21,8 @@ export default function ConnectionCard({ connMode, onModeChange, connStatus, con
         icon={<SlidersHorizontal size={16} strokeWidth={2.25} />}
       >
         <div className="flex items-center gap-2 ml-auto">
-          {/* Mode toggle (segmented control) — hidden while collapsed */}
+          {/* Mode toggle (segmented control) — hidden while collapsed; fixed while
+              connected or connecting (a Connect finishing would land in the other mode) */}
           {configOpen && (
             <div className="flex rounded-lg bg-slate-100 p-1 gap-1 border border-slate-200">
               {[
@@ -30,8 +31,8 @@ export default function ConnectionCard({ connMode, onModeChange, connStatus, con
               ].map(({ id, label }) => (
                 <button
                   key={id}
-                  onClick={() => { if (connStatus !== 'connected') onModeChange(id) }}
-                  disabled={connStatus === 'connected'}
+                  onClick={() => { if (connStatus !== 'connected' && !connecting) onModeChange(id) }}
+                  disabled={connStatus === 'connected' || connecting}
                   className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-all disabled:cursor-not-allowed ${
                     connMode === id
                       ? 'bg-surface text-blue-700 shadow-sm ring-1 ring-slate-200'

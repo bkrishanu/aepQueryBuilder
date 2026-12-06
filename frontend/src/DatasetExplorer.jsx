@@ -6,6 +6,7 @@ import {
   TriangleAlert, FolderTree, Camera, GitMerge, Server, Users,
   PanelLeftClose, PanelLeftOpen, ChevronUp, ChevronDown,
 } from 'lucide-react'
+import { copyText } from './clipboard.js'
 
 
 // ─── layout constants ─────────────────────────────────────────────────────────
@@ -86,24 +87,6 @@ const typeLabel = (f) => {
 const copySegment = (f) => f.name + '[0]'.repeat(arrayDims(f))
 
 const fmtCount = (n) => typeof n === 'number' ? n.toLocaleString('en-US') : '—'
-
-async function copyText(text) {
-  try {
-    await navigator.clipboard.writeText(text)
-    return true
-  } catch {
-    // fallback for insecure contexts / denied clipboard permission
-    const ta = document.createElement('textarea')
-    ta.value = text
-    ta.style.position = 'fixed'
-    ta.style.opacity = '0'
-    document.body.appendChild(ta)
-    ta.select()
-    const ok = document.execCommand('copy')
-    ta.remove()
-    return ok
-  }
-}
 
 function Highlight({ text, query }) {
   if (!query) return text

@@ -113,13 +113,35 @@ try {
     await clickButton('Connect')
     return waitPill('Connected')
   }
+  // sign in with another org's config from another browser tab (the cookie is shared)
+  const signInElsewhere = async (org) => {
+    const p = await browser.newPage()
+    await p.goto(SITE, { waitUntil: 'networkidle0' })
+    const status = await p.evaluate(async (org) => (await fetch('/api/session', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ API_KEY: 'e2e-client-id', CLIENT_SECRET: 'e2e-client-secret', SCOPES: 'openid', IMS_ORG: org }),
+    })).status, org)
+    await p.close()
+    return status
+  }
+  const orgField = () => page.evaluate(() => document.querySelector('input[readonly]')?.value)
+  const reconnectAep = async () => {
+    await (await page.$('input[type=file]')).uploadFile(configPath)
+    await page.waitForFunction(() => document.querySelector('input[readonly]')?.value === 'E2E@AdobeOrg', { timeout: 15000 }).catch(() => {})
+    await clickButton('Load Sandboxes')
+    await page.waitForFunction(() => document.querySelector('select')?.options.length > 1, { timeout: 15000 }).catch(() => {})
+    await page.select('select', 'dev')
+    await clickButton('Connect')
+    return waitPill('Connected')
+  }
   const directStatus = () => page.evaluate(async () => (await fetch('/api/connect/direct')).status)
   // replace the active editor's SQL
   const typeSql = async (p, sql) => {
     // after a run the pane shows its results: back to the editor first
     await p.evaluate(() => [...document.querySelectorAll('button')].find(b => b.textContent.trim().startsWith('Query Editor'))?.click())
     await p.waitForSelector('.cm-content', { timeout: 5000 })
-    await p.click('.cm-content')
+    // the active query tab's editor (the other tabs' editors are hidden)
+    await (await p.evaluateHandle(() => [...document.querySelectorAll('.cm-content')].find(e => e.offsetParent))).click()
     await p.keyboard.down('Control'); await p.keyboard.press('KeyA'); await p.keyboard.up('Control')
     await p.keyboard.type(sql)
   }
@@ -175,30 +197,53 @@ try {
   check('the results grid shows the row', await waitText(/1 row · 1 col/))
 
   // ── another browser tab signs in with another org: this one stops, then shows that session ──
-  const otherOrg = await browser.newPage()
-  await otherOrg.goto(SITE, { waitUntil: 'networkidle0' })
-  const otherSignIn = await otherOrg.evaluate(async () => (await fetch('/api/session', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ API_KEY: 'e2e-client-id', CLIENT_SECRET: 'e2e-client-secret', SCOPES: 'openid', IMS_ORG: 'OTHER@AdobeOrg' }),
-  })).status)
-  await otherOrg.close()
+  const otherSignIn = await signInElsewhere('OTHER@AdobeOrg')
   await typeSql(page, 'select 1 as x')
   await page.keyboard.down('Control'); await page.keyboard.press('Enter'); await page.keyboard.up('Control')
   check('AEP: another org signed in from another browser tab — this tab is disconnected and shows that org',
     otherSignIn === 200 && await waitText(/another organization was uploaded in another browser tab/) && await waitPill('Not connected', 5000) && await waitText(/session is now for OTHER@AdobeOrg/))
   // back to this tab's own org for the rest of the test
-  await (await page.$('input[type=file]')).uploadFile(configPath)
-  await waitText(/Config verified/)
+  check('AEP: signing in again in this tab reconnects', await reconnectAep())
+
+  // ── the session renewed in another browser tab: this tab's countdown follows it ──
+  const sessionNow = () => page.evaluate(async () => (await fetch('/api/session')).json())
+  const before = await sessionNow()
+  await sleep(4000)
+  const renewed = await signInElsewhere('E2E@AdobeOrg') // same org: a renewal
+  const after = await sessionNow()
+  // move this tab's clock to between the old expiry and the renewed one
+  await page.evaluate((shift) => { window.__realNow = Date.now; Date.now = () => window.__realNow() + shift }, (before.expiresAt + after.expiresAt) / 2 - Date.now())
+  const followed = await waitText(/session was renewed in another browser tab/, 5000)
+  await page.evaluate(() => { Date.now = window.__realNow })
+  check('AEP: when the countdown ends, a session renewed in another browser tab keeps this tab connected',
+    renewed === 200 && after.expiresAt > before.expiresAt && followed && (await pill()) === 'Connected')
+
+  // ── another org signed in elsewhere while this tab is NOT connected ──
+  await clickButton('Disconnect')
+  await waitPill('Not connected', 5000)
+  await signInElsewhere('OTHER@AdobeOrg')
   await clickButton('Load Sandboxes')
-  await page.waitForFunction(() => document.querySelector('select')?.options.length > 1, { timeout: 15000 }).catch(() => {})
-  await page.select('select', 'dev')
-  await clickButton('Connect')
-  check('AEP: signing in again in this tab reconnects', await waitPill('Connected'))
+  check('AEP: a tab that is not connected picks up another org signed in elsewhere, instead of refusing every request',
+    await waitText(/session is now for OTHER@AdobeOrg/) && (await orgField()) === 'OTHER@AdobeOrg' && !/Could not load sandboxes/.test(await text()))
+  check('AEP: signing in again after that reconnects', await reconnectAep())
 
   // ── Forget ends the AEP session, copies included ──
   const sessionCookie = (await page.cookies(`${SITE}/api`)).find(c => c.name === 'aep_session')
   await clickButton('Disconnect')
   check('AEP disconnect', await waitPill('Not connected', 5000))
+  // Forget and Upload wait while sandboxes load (the list would arrive for a session that is gone)
+  const cdp = await page.createCDPSession()
+  await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*/api/sandboxes', requestStage: 'Response' }] })
+  cdp.on('Fetch.requestPaused', ({ requestId }) => setTimeout(() => cdp.send('Fetch.continueRequest', { requestId }).catch(() => {}), 1500))
+  await clickButton('Load Sandboxes')
+  await sleep(300)
+  const lockedWhileLoading = await page.evaluate(() => {
+    const btn = (label) => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === label)
+    return btn('Forget')?.disabled === true && btn('Re-upload Config')?.disabled === true
+  })
+  await page.waitForFunction(() => [...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Load Sandboxes'), { timeout: 10000 }).catch(() => {})
+  await cdp.send('Fetch.disable'); await cdp.detach()
+  check('Forget and Upload are locked while sandboxes load', lockedWhileLoading)
   await clickButton('Forget')
   await sleep(500)
   const copyStatus = await fetch(`${SITE}/api/session`, { headers: { Cookie: `aep_session=${sessionCookie?.value}` } }).then(r => r.status)
@@ -209,8 +254,20 @@ try {
   await page.type('input[placeholder^="Paste psql"], textarea[placeholder^="Paste psql"]', connectString)
   await clickButton('Fill Fields')
   check('the connect string fills the fields; the password is not logged', /filled host, port, dbName, user, password/.test(await text()) && !(await text()).includes(password))
+  // a slow Connect: the mode switch stays locked until it finishes
+  await page.setRequestInterception(true)
+  const delayConnect = (r) => {
+    if (r.method() === 'POST' && r.url().endsWith('/api/connect/direct')) setTimeout(() => r.continue(), 1500)
+    else r.continue()
+  }
+  page.on('request', delayConnect)
   await clickButton('Connect')
+  await sleep(300)
+  const modeLocked = await page.evaluate(() => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'AEP API')?.disabled === true)
   check('Direct connect', await waitPill('Connected'))
+  page.off('request', delayConnect)
+  await page.setRequestInterception(false)
+  check('the AEP API / Direct switch is locked while Connect is in progress', modeLocked && /Connected · 127\.0\.0\.1/.test(await text()))
   await page.reload({ waitUntil: 'networkidle0' })
   check('after reload: Direct mode and connection restored', await waitPill('Connected') && /restored after reload/.test(await text()))
 
@@ -251,6 +308,21 @@ try {
     otherConnect === 200 && await waitText(/changed in another browser tab/) && await waitPill('Not connected', 5000))
   await clickButton('Connect')
   check('Connect in this tab takes the connection back', await waitPill('Connected'))
+
+  // ── closing a query tab with a running query cancels it, statement included ──
+  const cancelBodies = []
+  const onCancel = (r) => { if (r.url().endsWith('/api/query/cancel')) cancelBodies.push(r.postData() || '') }
+  page.on('request', onCancel)
+  await page.evaluate(() => document.querySelector('button[title="Add query tab"]')?.click())
+  await typeSql(page, 'select slow')
+  await page.keyboard.down('Control'); await page.keyboard.press('Enter'); await page.keyboard.up('Control')
+  await waitText(/Executing query, please wait/)
+  await sleep(500)
+  await page.evaluate(() => [...document.querySelectorAll('[role="tab"]')].at(-1).querySelector('[title="Close tab"]')?.click())
+  await sleep(1000)
+  page.off('request', onCancel)
+  const sentStatement = cancelBodies.some(b => { try { return JSON.parse(b).statement === 'select slow' } catch { return false } })
+  check('closing a query tab while its query runs cancels it, with the running statement', sentStatement, cancelBodies.join(' | '))
 
   const directCookie = (await page.cookies(`${SITE}/api`)).find(c => c.name === 'aep_direct')
   await clickButton('Disconnect')
@@ -308,7 +380,20 @@ try {
   await sleep(300)
   const strip = await tabStrip(tabC)
   check('closing a background query tab keeps the current tab selected', strip.startsWith('*Query 1') && !strip.includes('Query 4'), strip)
-  await tabC.close()
+  await tabC.close({ runBeforeUnload: true }); await sleep(300)
+  // a query tab added in one browser tab survives another browser tab saving its own edits
+  const tabD = await browser.newPage()
+  await tabD.goto(SITE, { waitUntil: 'networkidle0' })
+  const tabE = await browser.newPage()
+  await tabE.goto(SITE, { waitUntil: 'networkidle0' })
+  await tabE.evaluate(() => document.querySelector('button[title="Add query tab"]')?.click())
+  await typeSql(tabE, 'select 9 as only_in_e'); await sleep(1000)
+  await tabE.close({ runBeforeUnload: true }); await sleep(300)
+  await tabD.bringToFront()
+  await typeSql(tabD, 'select 1 as edited_in_d'); await sleep(1000)
+  const savedTabs = await tabD.evaluate(() => JSON.parse(localStorage.getItem('aepqe.tabs.v1')).tabs.map(t => t.sql))
+  await tabD.close()
+  check('a query tab added in another browser tab is kept when this one saves', savedTabs.some(s => /only_in_e/.test(s)) && savedTabs.some(s => /edited_in_d/.test(s)), JSON.stringify(savedTabs))
 
   const csp = await page.evaluate(() => JSON.parse(sessionStorage.getItem('__csp') || '[]'))
   check('no Content-Security-Policy violations', csp.length === 0, csp.join(' | '))

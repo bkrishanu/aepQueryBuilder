@@ -1,6 +1,6 @@
 import { useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo, lazy, Suspense } from 'react'
 import { Play, Square, History, ListTree, TextAlignStart } from 'lucide-react'
-import api, { SESSION_EXPIRED, DIRECT_SESSION_EXPIRED, CONNECTION_CHANGED, getServerConfig, notifySessionExpired, isSessionError } from './api.js'
+import api, { SESSION_EXPIRED, DIRECT_SESSION_EXPIRED, CONNECTION_CHANGED, getServerConfig, notifySessionExpired, notifyConnectionChanged, isSessionError, isConnectionChanged } from './api.js'
 import QueryPane from './QueryPane.jsx'
 import { IconBtn } from './Button.jsx'
 import { isRunShortcut, isQueryServiceTarget, RUN_SHORTCUT, RUN_SHORTCUT_ARIA, FORMAT_SHORTCUT, FORMAT_SHORTCUT_ARIA } from './sqlStatements.js'
@@ -106,6 +106,14 @@ export default function App() {
   // ErrorPanel: { tone: 'error' | 'warn', title, message, hint? }
   const [sandboxNotice, setSandboxNotice] = useState(null)
   const [connecting, setConnecting]       = useState(false)
+  // Bumped when a Connect in progress stops mattering (mode switched, the
+  // connection changed in another browser tab): its result is then ignored.
+  const connectSeq                        = useRef(0)
+  // Bumped whenever the AEP session this page shows is reset (Forget, another
+  // org's config): a sandbox list still loading for the old one is ignored.
+  const aepGen                            = useRef(0)
+  const sessionRef                        = useRef(session)
+  useLayoutEffect(() => { sessionRef.current = session })
 
   const [logs, setLogs]                   = useState([])
   const fileInputRef                      = useRef()
@@ -176,6 +184,7 @@ export default function App() {
 
   // ── config upload ────────────────────────────────────────────────────────
   const resetAepState = () => {
+    aepGen.current++
     setSession(null)
     setOrg('')
     setTenant('')
@@ -268,25 +277,39 @@ export default function App() {
   // This tab stops showing a connection the shared cookie no longer holds, so
   // nothing runs on the other tab's connection. In AEP mode the page then shows
   // the session the cookie does hold.
+  // In AEP mode this happens whether or not this tab is connected: an idle tab
+  // that still showed the old org would otherwise have every request refused.
   const connStatusRef = useRef(connStatus)
   useLayoutEffect(() => { connStatusRef.current = connStatus })
+  const changeNoticeRef = useRef(false) // AEP: handling one change (a burst of refusals)
   useEffect(() => {
     const onChanged = () => {
-      if (connStatusRef.current !== 'connected') return // one notice per change
-      connStatusRef.current = 'idle'
-      Object.values(paneRefs.current).forEach(r => r?.cancel())
-      setConnStatus('idle')
       if (connMode === 'direct') {
+        if (connStatusRef.current !== 'connected') return // one notice per change
+        connStatusRef.current = 'idle'
+        Object.values(paneRefs.current).forEach(r => r?.cancel())
+        setConnStatus('idle')
         addLog('warn', 'The Direct Connection was changed in another browser tab, so this tab is now disconnected. Click Connect to connect this tab again.')
         return
       }
+      if (changeNoticeRef.current) return
+      changeNoticeRef.current = true
+      const wasConnected = ['connected', 'connecting'].includes(connStatusRef.current)
+      if (wasConnected) Object.values(paneRefs.current).forEach(r => r?.cancel())
+      connectSeq.current++ // a Connect in progress was refused: don't report it as failed
+      aepGen.current++     // nor show a sandbox list that arrives for the old org
+      setConnecting(false)
+      connStatusRef.current = 'idle'
+      setConnStatus('idle')
       setSession(null)
       setOrg('')
       setTenant('')
       setSandboxes([])
       setSelectedSandbox('')
       setSandboxNotice(null)
-      addLog('warn', 'A config for another organization was uploaded in another browser tab, so this tab is now disconnected.')
+      addLog('warn', wasConnected
+        ? 'A config for another organization was uploaded in another browser tab, so this tab is now disconnected.'
+        : 'A config for another organization was uploaded in another browser tab.')
       api.get('/session')
         .then(res => {
           setSession(res.data)
@@ -294,6 +317,7 @@ export default function App() {
           addLog('info', `This browser's session is now for ${res.data.IMS_ORG} — load sandboxes to continue with it, or upload your config again.`)
         })
         .catch(() => { /* no session */ })
+        .finally(() => { changeNoticeRef.current = false })
     }
     window.addEventListener(CONNECTION_CHANGED, onChanged)
     return () => window.removeEventListener(CONNECTION_CHANGED, onChanged)
@@ -307,11 +331,13 @@ export default function App() {
 
   // Resolves to the sandbox list, or null when it could not be loaded.
   const loadSandboxes = async () => {
+    const gen = aepGen.current
     setLoadingSandboxes(true)
     setSandboxNotice(null)
     addLog('info', 'Fetching sandboxes…')
     try {
       const res = await api.post('/sandboxes', { expectOrg: session?.IMS_ORG })
+      if (gen !== aepGen.current) return null // the session was reset meanwhile (Forget, another org)
       const list = res.data.sandboxes || []
       const warnings = []
       setSandboxes(list)
@@ -336,6 +362,8 @@ export default function App() {
     } catch (err) {
       // the session-expired case is announced by the api interceptor
       if (isSessionError(err.response?.status, err.response?.data)) return null
+      // reset meanwhile, or another org's session now (the CONNECTION_CHANGED handler says so)
+      if (gen !== aepGen.current || isConnectionChanged(err.response?.status, err.response?.data)) return null
       const msg = err.response?.data?.error || err.message
       const hint = err.response?.data?.hint
       setSandboxNotice({ tone: 'error', title: 'Could not load sandboxes', message: msg, hint })
@@ -371,10 +399,10 @@ export default function App() {
 
   // ── connect ──────────────────────────────────────────────────────────────
   const handleConnect = async () => {
-    setConnecting(true)
-    setConnStatus('connecting')
-
     if (connMode === 'direct') {
+      const seq = ++connectSeq.current
+      setConnecting(true)
+      setConnStatus('connecting')
       addLog('info', `Connecting directly to ${directHost}:${shownPort}/${directDb}…`)
       // persist non-sensitive direct fields
       saveSessionString('direct_conn', JSON.stringify({
@@ -386,39 +414,44 @@ export default function App() {
           host: directHost, port: directPort, dbName: directDb,
           user: directUser, password: directPwd,
         })
+        if (seq !== connectSeq.current) return // mode switched meanwhile
         setDirectConn(directIdentity(res.data))
         setConnStatus('connected')
         setConfigCollapsed(true)
         addLog('info', `Connected. Host: ${res.data.host} · DB: ${res.data.dbName}`)
       } catch (err) {
+        if (seq !== connectSeq.current) return
         setConnStatus('error')
         addLog('error', `Connection failed: ${err.response?.data?.error || err.message}`)
       } finally {
-        setConnecting(false)
+        if (seq === connectSeq.current) setConnecting(false)
       }
       return
     }
 
     // AEP mode
-    if (!session || !selectedSandbox) { setConnecting(false); setConnStatus('idle'); return }
+    if (!session || !selectedSandbox) { addLog('error', 'Upload a config file and pick a sandbox first.'); return }
     await connectSandbox(selectedSandbox)
   }
 
   // AEP mode: connect to `sandbox` (the session cookie holds the credentials).
   const connectSandbox = async (sandbox) => {
+    const seq = ++connectSeq.current
     setConnecting(true)
     setConnStatus('connecting')
     addLog('info', `Connecting to sandbox "${sandbox}"…`)
     try {
       const res = await api.post('/connect', { SANDBOX_NAME: sandbox, expectOrg: session?.IMS_ORG })
+      if (seq !== connectSeq.current) return // mode switched, or another org signed in meanwhile
       setConnStatus('connected')
       setConfigCollapsed(true)
       addLog('info', `Connected. Host: ${res.data.host} · DB: ${res.data.dbName}`)
     } catch (err) {
+      if (seq !== connectSeq.current) return
       setConnStatus('error')
       addLog('error', `Connection failed: ${err.response?.data?.error || err.message}`)
     } finally {
-      setConnecting(false)
+      if (seq === connectSeq.current) setConnecting(false)
     }
   }
 
@@ -445,6 +478,9 @@ export default function App() {
     if (mode === connMode) return
     if (connStatus === 'connected') handleDisconnect()
     else cancelAllQueries()
+    // a Connect still in progress belongs to the old mode: its result is ignored
+    connectSeq.current++
+    setConnecting(false)
     setConnMode(mode)
     setConnStatus('idle')
   }
@@ -473,7 +509,35 @@ export default function App() {
   // ── session expiry countdown ─────────────────────────────────────────────
   // The countdown reached zero: reset now rather than let the next query fail
   // on the expired cookie (the SESSION_EXPIRED handler above does the reset).
-  const handleSessionLapsed = useCallback(() => notifySessionExpired(), [])
+  // Another browser tab may have renewed the session (the cookie is shared), so
+  // the server is asked for its expiry first; only a session that really ended
+  // resets the page.
+  const lapseCheckRef = useRef(false)
+  const handleSessionLapsed = useCallback(() => {
+    if (lapseCheckRef.current) return
+    lapseCheckRef.current = true
+    const shown = sessionRef.current
+    api.get('/session')
+      .then(res => {
+        if (res.data.IMS_ORG !== shown?.IMS_ORG) { notifyConnectionChanged(); return }
+        if (!(res.data.expiresAt > (shown?.expiresAt ?? 0))) { notifySessionExpired(); return }
+        setSession(res.data)
+        setSessionWarning(false)
+        addLog('info', `The session was renewed in another browser tab — it now expires ${new Date(res.data.expiresAt).toLocaleTimeString()}.`)
+      })
+      .catch(() => notifySessionExpired())
+      .finally(() => { lapseCheckRef.current = false })
+  }, [addLog])
+  // the expiry warning, unless another browser tab has renewed the session
+  const handleSessionWarn = useCallback(() => {
+    const shown = sessionRef.current
+    api.get('/session')
+      .then(res => {
+        if (res.data.IMS_ORG === shown?.IMS_ORG && res.data.expiresAt > (shown?.expiresAt ?? 0)) setSession(res.data)
+        else setSessionWarning(true)
+      })
+      .catch(() => setSessionWarning(true))
+  }, [])
   const sessionLapsed = () => connMode === 'aep' && !!session && session.expiresAt <= Date.now()
 
   // Renew from the expiry warning: re-upload the config (see handleFileUpload)
@@ -608,7 +672,7 @@ export default function App() {
               <SessionTimer
                 key={session.expiresAt}
                 expiresAt={session.expiresAt}
-                onWarn={() => setSessionWarning(true)}
+                onWarn={handleSessionWarn}
                 onExpire={handleSessionLapsed}
               />
             )}
@@ -633,6 +697,7 @@ export default function App() {
           connMode={connMode}
           onModeChange={handleModeChange}
           connStatus={connStatus}
+          connecting={connecting}
           configOpen={configOpen}
           onToggleOpen={() => setConfigCollapsed(c => !c)}
           subtitle={configSubtitle}

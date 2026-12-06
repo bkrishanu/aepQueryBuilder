@@ -1,6 +1,11 @@
 // Adobe Experience Platform API helpers.
 const axios = require('axios')
 
+// Every call to Adobe's APIs gives up after this long, so a hung endpoint fails
+// Connect / Load Sandboxes with a message instead of holding the request until
+// the host stops the function (300 s on Vercel).
+const ADOBE_TIMEOUT_MS = 30000
+
 /**
  * Fetch an OAuth access_token from Adobe IMS.
  * The token is intentionally NOT cached — a fresh token is obtained per-request
@@ -19,7 +24,7 @@ async function getAccessToken({ API_KEY, CLIENT_SECRET, SCOPES }) {
   const res = await axios.post(
     'https://ims-na1.adobelogin.com/ims/token/v3',
     params,
-    { headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }
+    { headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: ADOBE_TIMEOUT_MS }
   )
   return res.data.access_token
 }
@@ -49,6 +54,10 @@ const isSandboxName = (v) => typeof v === 'string' && v.trim() !== '' && v.lengt
  * tried) with an empty message, so its first inner error is used.
  */
 function adobeErrorMessage(err) {
+  // axios reports its own timeout as ECONNABORTED "timeout of …ms exceeded"
+  if (!err?.response && err?.code === 'ECONNABORTED' && /timeout/i.test(err.message || '')) {
+    return `Adobe's API did not answer within ${ADOBE_TIMEOUT_MS / 1000} s — try again in a moment.`
+  }
   const d = err?.response?.data
   const fromBody = [d?.title, d?.message, d?.error_description, d?.error].find(v => typeof v === 'string' && v.trim())
   return fromBody || err?.message || err?.errors?.[0]?.message || err?.code || String(err)
@@ -59,4 +68,4 @@ function firstSentence(msg) {
   return String(msg).trim().split(/(?<=\.)\s+/)[0].replace(/\.$/, '')
 }
 
-module.exports = { isSandboxName, getAccessToken, tenantFromHost, aepHeaders, adobeErrorMessage, firstSentence }
+module.exports = { ADOBE_TIMEOUT_MS, isSandboxName, getAccessToken, tenantFromHost, aepHeaders, adobeErrorMessage, firstSentence }

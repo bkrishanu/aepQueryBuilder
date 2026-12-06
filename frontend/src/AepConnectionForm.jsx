@@ -17,7 +17,7 @@ export default function AepConnectionForm({
         {/* Config File — 3 cols */}
         <div className="col-span-12 md:col-span-6 lg:col-span-3">
           <Label>Config File</Label>
-          <Btn variant="secondary" icon={Upload} onClick={onUpload} loading={uploading} disabled={connecting} className="w-full">
+          <Btn variant="secondary" icon={Upload} onClick={onUpload} loading={uploading} disabled={connecting || loadingSandboxes} className="w-full">
             {uploading ? 'Verifying…' : session ? 'Re-upload Config' : 'Upload Config JSON'}
           </Btn>
           <p className="h-5 mt-1.5 text-[11px] flex items-center gap-1">
@@ -33,8 +33,8 @@ export default function AepConnectionForm({
                 <button
                   type="button"
                   onClick={handleForgetConfig}
-                  disabled={connStatus === 'connected'}
-                  title={connStatus === 'connected' ? 'Disconnect first' : 'Remove credentials from this browser session'}
+                  disabled={connStatus === 'connected' || loadingSandboxes}
+                  title={connStatus === 'connected' ? 'Disconnect first' : loadingSandboxes ? 'Wait for the sandboxes to load' : 'Remove credentials from this browser session'}
                   className="ml-auto font-semibold text-slate-400 hover:text-rose-600 disabled:opacity-40 disabled:hover:text-slate-400 disabled:cursor-not-allowed"
                 >
                   Forget
@@ -61,7 +61,7 @@ export default function AepConnectionForm({
         {/* Load Sandboxes — 2 cols */}
         <div className="col-span-12 md:col-span-6 lg:col-span-2">
           <span className="hidden md:block"><Label>&#8203;</Label></span>
-          <Btn variant="secondary" icon={Layers} onClick={handleLoadSandboxes} disabled={!session || connecting} loading={loadingSandboxes} className="w-full">
+          <Btn variant="secondary" icon={Layers} onClick={handleLoadSandboxes} disabled={!session || connecting || uploading} loading={loadingSandboxes} className="w-full">
             {loadingSandboxes ? 'Loading…' : 'Load Sandboxes'}
           </Btn>
           <div className="hidden lg:block h-5 mt-1.5" />
