@@ -13,7 +13,7 @@ new issue, and it gets a row here along with its fix.
 | **E** | `frontend/e2e/run.mjs` — the browser test (`npm run test:e2e`) | CI, every push |
 | **U** | unit tests, `frontend/test/*.test.js` and `backend/test/*.test.js` | CI, every push |
 | **L** | live scripts against the real Query Service (local only; they need the test credentials) | after each deploy |
-| **M** | checked by hand; can't be automated reliably (noted why) | when the area changes |
+| **M** | checked by hand; can't be automated reliably (noted why) — one row, CAN-6 | when the area changes |
 
 B and E use the faked Adobe APIs and the fake PostgreSQL server
 (`backend/test/helpers/e2e-server.js`): AEP mode counts as Query Service, and Direct mode
@@ -40,7 +40,7 @@ showing**. Every row is checked through all four.
 | RUN-7 | Run again while a query runs (Ctrl+Enter in and outside the editor) | Ignored: no second request | B |
 | RUN-8 | Not connected | Run disabled; Ctrl+Enter logs "Not connected" and sends nothing | B (CON-3) |
 | RUN-9 | A dialog is open (value viewer, Explain) | Ctrl+Enter does nothing | E |
-| RUN-10 | Ctrl+Enter in a text field (history search, filter, tab rename) | Does not run | code: the handler skips inputs (`App.jsx`); M |
+| RUN-10 | Ctrl+Enter or Ctrl+Shift+F in a text field (Dataset Explorer search) | Neither runs nor formats | B |
 
 ### Explain
 
@@ -146,8 +146,8 @@ a history entry that quickly; the test waits for it.
 | CON-11 | Forget / Upload / mode switch while loading or connecting | Locked | E |
 | CON-12 | Reload | Reconnects to the same sandbox | E, L |
 | CON-13 | Countdown ends, renewed in another browser tab | Stays connected | E |
-| CON-14 | Countdown ends, not renewed | Page resets and asks for the config | M — needs a 1-hour session or a changed clock; the code path is the CON-13 check's other branch |
-| CON-15 | Warning 10 minutes before the end; Renew session | Warning once; Renew keeps everything | M — same reason; Renew is the same upload as CON-7 |
+| CON-14 | Countdown ends, not renewed | Page resets and asks for the config; timer gone, Run disabled | B (browser clock moved forward) |
+| CON-15 | Warning 10 minutes before the end; Renew session | Warning once (not again after Dismiss and a reload); Renew keeps the sandbox and connection and lengthens the session | B (browser clock moved forward) |
 | CON-16 | Sandbox list paging, permission errors, tenant | As described | U (backend) |
 
 ### Direct Connection
@@ -174,14 +174,14 @@ a history entry that quickly; the test waits for it.
 | XPL-4 | Collapse to the rail, expand | Search kept | B |
 | XPL-5 | Groups, merge policies, Refresh, sandbox switch | As described | E, L |
 | XPL-6 | Code fails to load (new deploy, network) | Says so; Try again | E |
-| XPL-7 | Field paths with arrays (`[0]`) | As described | M — the copied paths are built by `DatasetExplorer.jsx` from the schema; the fake schema has no arrays |
+| XPL-7 | Field paths with arrays | A field in an array of objects copies as `lines[0].sku`; an array of arrays as `tags[0][0]`, typed `array<array<string>>` | B, U (backend parsing) |
 
 ## Page
 
 | ID | Situation | Expected | Test |
 |----|-----------|----------|------|
 | THM-1 | Dark, reload, Light | Applies, persists | B |
-| THM-2 | System | Follows the OS | M — needs the OS setting changed |
+| THM-2 | System | Follows the OS, as it changes and after a reload | B (OS setting emulated) |
 | THM-3 | Changed in another browser tab | Follows | E |
 | LOG-1 | Console Clear | Empty | B |
 | SEC-1 | Headers, CSP, framing, storage blocked | As described | E, L |
@@ -198,3 +198,12 @@ a history entry that quickly; the test waits for it.
   README says a JSON cell opens with a click. It is now clickable like an object.
 
 Both checks fail on the code before the fix.
+
+## Review after `362eda8`
+
+The five rows that were checked by hand and could be automated now have browser checks:
+RUN-10, CON-14, CON-15 (the countdown runs on the browser's clock, so the test moves that clock
+forward in a browser context of its own), XPL-7 (the fake schema now has arrays) and THM-2
+(the OS setting is emulated). All pass; none found a bug. CAN-6 stays manual: the fake Query
+Service has no long-running write job to cancel.
+

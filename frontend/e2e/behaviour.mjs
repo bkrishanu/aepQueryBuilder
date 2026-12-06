@@ -150,6 +150,17 @@ try {
     check('RUN-6 the Results badge counts the result sets', badge === '2 sets', badge)
   })
 
+  await section('RUN — shortcuts inside a text field', async () => {
+    await setSql('select 1 as  spaced')
+    const search = 'input[placeholder="Search datasets…"]'
+    await page.click(search)
+    const q = await sentBy(() => press('Control+Enter'), 1500)
+    await press('Control+Shift+F')
+    await sleep(300)
+    check('RUN-10 Ctrl+Enter and Ctrl+Shift+F in a text field (Dataset Explorer search) neither run nor format',
+      q === null && await editorText() === 'select 1 as  spaced', `sent ${JSON.stringify(q)}, editor "${await editorText()}"`)
+  })
+
   // ════ EXPLAIN ════
   await section('EXP — Explain, by entry point', async () => {
     await setSql('select 1 as s_one;\nselect 2 as s_two;')
@@ -325,6 +336,25 @@ try {
     await page.evaluate(() => [...document.querySelectorAll('button[aria-label="Copy table name"], button[title="Copy table name"]')][0]?.click())
     await sleep(300)
     check('XPL-3 the copy icon copies the table name', await page.evaluate(() => navigator.clipboard.readText()) === 'dev_orders')
+    // array fields: the tree shows the plain name, the copied path addresses the first element
+    const row = (name) => page.evaluateHandle((n) => [...document.querySelectorAll('[role="treeitem"]')]
+      .find(r => [...r.querySelectorAll('span')].some(s => s.textContent === n)) || null, name)
+    if (!(await row('order_id')).asElement()) await (await row('dev_orders')).asElement().click()
+    await waitText(/order_id/)
+    await (await row('lines')).asElement().click()
+    const sku = await waitFor(() => [...document.querySelectorAll('[role="treeitem"] span')].some(s => s.textContent === 'sku'))
+    const copyPath = async (p) => {
+      await page.evaluate(() => navigator.clipboard.writeText(''))
+      await page.evaluate((t) => document.querySelector(`button[title="${t}"]`)?.click(), `Copy ${p}`)
+      await sleep(200)
+      return page.evaluate(() => navigator.clipboard.readText())
+    }
+    const skuPath = await copyPath('lines[0].sku')
+    const tagsPath = await copyPath('tags[0][0]')
+    const tagsType = await page.evaluate(() => [...document.querySelectorAll('[role="treeitem"]')]
+      .find(r => [...r.querySelectorAll('span')].some(s => s.textContent === 'tags'))?.querySelector('span[title^="Type:"]')?.title)
+    check('XPL-7 array fields: a field inside an array of objects copies as lines[0].sku; an array of arrays as tags[0][0], typed array<array<string>>',
+      sku && skuPath === 'lines[0].sku' && tagsPath === 'tags[0][0]' && tagsType === 'Type: array<array<string>>', `sku ${sku}, "${skuPath}", "${tagsPath}", ${tagsType}`)
     await click(/^Collapse Dataset Explorer$/)
     const rail = await waitFor(() => !document.querySelector('input[placeholder="Search datasets…"]')?.getClientRects().length)
     await click(/^Expand Dataset Explorer$/)
@@ -527,6 +557,90 @@ try {
       w1 !== w0 && /px$/.test(w1 || '') && w2 === w0 && pinnedBefore > 0 && pinnedAfter === 0, `widths ${w0} → ${w1} → ${w2}, pinned ${pinnedBefore} → ${pinnedAfter}`)
   })
 
+  // ════ SESSION EXPIRY ════
+  // The countdown runs on the browser's clock, so moving that clock forward
+  // reaches the warning and the end of the 1-hour session in seconds. A browser
+  // context of its own keeps this session apart from the one above.
+  await section('CON — session expiry (the browser clock moved forward)', async () => {
+    const ctx = await browser.createBrowserContext()
+    try {
+      const p = await ctx.newPage()
+      await p.setViewport({ width: 1400, height: 900 })
+      p.on('pageerror', e => pageErrors.push(e.message.slice(0, 200)))
+      // Date and Date.now() run `e2e.clockOffset` ms ahead (kept across reloads)
+      await p.evaluateOnNewDocument(() => {
+        const RealDate = Date
+        const off = () => { try { return Number(sessionStorage.getItem('e2e.clockOffset')) || 0 } catch { return 0 } }
+        class ShiftedDate extends RealDate {
+          constructor(...a) { if (a.length) super(...a); else super(RealDate.now() + off()) }
+          static now() { return RealDate.now() + off() }
+        }
+        window.Date = ShiftedDate
+      })
+      const setClock = (offset) => p.evaluate((ms) => sessionStorage.setItem('e2e.clockOffset', String(ms)), offset)
+      const pWait = (fn, arg, timeout = 10000) => p.waitForFunction(fn, { timeout }, arg).then(() => true, () => false)
+      const pText = (re, timeout) => pWait((src) => new RegExp(src).test(document.body.innerText), re.source, timeout)
+      const pPill = (label) => pWait((l) => [...document.querySelectorAll('header span, header div')].some(e => e.childElementCount === 0 && e.textContent.trim() === l), label)
+      const pClick = async (label) => {
+        const el = (await p.evaluateHandle((l) => [...document.querySelectorAll('button')].find(b => b.getClientRects().length && !b.disabled && b.textContent.trim() === l) || null, label)).asElement()
+        if (!el) throw new Error(`no button "${label}"`)
+        await el.click()
+      }
+      const warning = () => p.evaluate(() => [...document.querySelectorAll('[role="alert"]')].some(a => /Session expires in/.test(a.textContent)))
+      const expiresAt = () => p.evaluate(() => fetch('/api/session').then(r => r.json()).then(d => d.expiresAt))
+
+      await p.goto(site, { waitUntil: 'networkidle0' })
+      await (await p.$('input[type=file]')).uploadFile(configPath)
+      await pText(/Config verified/)
+      await pClick('Load Sandboxes')
+      await pWait(() => document.querySelector('select')?.options.length > 1)
+      await p.select('select', 'dev')
+      await pClick('Connect')
+      if (!await pPill('Connected')) throw new Error('did not connect')
+      const first = await expiresAt()
+
+      // 9½ minutes left
+      await setClock(first - 570000 - Date.now())
+      const shown = await pWait(() => [...document.querySelectorAll('[role="alert"]')].some(a => /Session expires in 9:/.test(a.textContent)))
+      const timer = await p.evaluate(() => document.querySelector('[role="timer"]')?.textContent || '')
+      await pClick('Dismiss')
+      const dismissed = await pWait(() => ![...document.querySelectorAll('[role="alert"]')].some(a => /Session expires in/.test(a.textContent)))
+      await p.reload({ waitUntil: 'networkidle0' })
+      await pPill('Connected')
+      await sleep(2500)
+      const again = await warning()
+      check('CON-15 10 minutes before the end the warning shows once: dismissed, it stays away after a reload',
+        shown && /9:\d\d/.test(timer) && dismissed && !again, `shown ${shown}, timer "${timer}", dismissed ${dismissed}, after reload ${again}`)
+
+      // the warning again (as in a new browser tab), then Renew session with the same config
+      await p.evaluate(() => sessionStorage.removeItem('aepqe.sessionWarned'))
+      await p.reload({ waitUntil: 'networkidle0' })
+      await pPill('Connected')
+      const back = await pWait(() => [...document.querySelectorAll('[role="alert"]')].some(a => /Session expires in/.test(a.textContent)))
+      await setClock(0) // the renewed session starts now
+      await sleep(1100)
+      const [chooser] = await Promise.all([p.waitForFileChooser({ timeout: 5000 }), pClick('Renew session')])
+      await chooser.accept([configPath])
+      const renewed = await pText(/Session renewed/)
+      const gone = !(await warning())
+      const kept = await p.$eval('select', s => s.value) === 'dev' && await pPill('Connected')
+      const second = await expiresAt()
+      check('CON-15 Renew session uploads the config again: the warning goes, the sandbox and connection stay, the session is longer',
+        back && renewed && gone && kept && second > first, `warning ${back}, renewed ${renewed}, gone ${gone}, kept ${kept}, later ${second > first}`)
+
+      // past the end, not renewed anywhere
+      await setClock(second + 5000 - Date.now())
+      const ended = await pText(/Credential session expired/)
+      const reset = await pPill('Not connected')
+      const timerGone = await pWait(() => !document.querySelector('[role="timer"]'))
+      const runOff = await p.evaluate(() => [...document.querySelectorAll('button')].find(b => /^Run query/.test(b.getAttribute('aria-label') || b.title || ''))?.disabled)
+      check('CON-14 the countdown ends without a renewal: the page resets and asks for the config',
+        ended && reset && timerGone && runOff === true, `logged ${ended}, not connected ${reset}, timer gone ${timerGone}, Run disabled ${runOff}`)
+    } finally {
+      await ctx.close()
+    }
+  })
+
   // ════ THEME, CONSOLE ════
   await section('THM / LOG — theme and console', async () => {
     await page.click('[role="radio"][aria-label="Dark theme"]')
@@ -536,6 +650,20 @@ try {
     await page.click('[role="radio"][aria-label="Light theme"]')
     const light = await page.evaluate(() => document.documentElement.style.colorScheme)
     check('THM-1 Dark applies, survives a reload; Light switches back', dark === 'dark' && afterReload === 'dark' && light === 'light', `${dark} ${afterReload} ${light}`)
+    // System follows the OS, also when the OS setting changes while the page is open
+    const scheme = () => page.evaluate(() => document.documentElement.style.colorScheme)
+    await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }])
+    await page.click('[role="radio"][data-theme-option="system"]')
+    const sysDark = await scheme()
+    await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'light' }])
+    await sleep(200)
+    const sysLight = await scheme()
+    await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }])
+    await page.reload({ waitUntil: 'networkidle0' })
+    const sysReload = await scheme()
+    await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: '' }])
+    await page.click('[role="radio"][aria-label="Light theme"]')
+    check('THM-2 System follows the OS setting, as it changes and after a reload', sysDark === 'dark' && sysLight === 'light' && sysReload === 'dark', `${sysDark} ${sysLight} ${sysReload}`)
     await waitText(/Still connected|expired/)
     await click(/^Clear$/)
     const cleared = await waitFor(() => !/Still connected|expired/.test(document.body.innerText))

@@ -43,7 +43,13 @@ async function main() {
       }
       if (url.includes('/ups/config/mergePolicies/')) return Promise.resolve({ data: { name: 'E2E merge policy', default: true } })
       if (url.includes('/schemaregistry/tenant/schemas/')) {
-        return Promise.resolve({ data: { title: 'E2E schema', properties: { order_id: { type: 'string' }, amount: { type: 'number' } } } })
+        return Promise.resolve({ data: { title: 'E2E schema', properties: {
+          order_id: { type: 'string' },
+          amount: { type: 'number' },
+          // arrays: the copied path addresses the first element at each level
+          lines: { type: 'array', items: { type: 'object', properties: { sku: { type: 'string' } } } },
+          tags: { type: 'array', items: { type: 'array', items: { type: 'string' } } },
+        } } })
       }
       return Promise.reject(new Error(`unexpected GET ${url}`))
     },
