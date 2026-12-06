@@ -161,6 +161,30 @@ try {
       q === null && await editorText() === 'select 1 as  spaced', `sent ${JSON.stringify(q)}, editor "${await editorText()}"`)
   })
 
+  await section('RES — result states', async () => {
+    const results = () => page.evaluate(() => [...document.querySelectorAll('main')].map(m => m.innerText).join(' '))
+    await setSql('insert into t select 1')
+    await sentBy(ENTRY['Run button, Editor tab'])
+    const cmd = await results()
+    check('RES-1 a statement without columns (INSERT) shows the command and the rows affected', /Query executed successfully/.test(cmd) && /INSERT · 3 rows affected/.test(cmd), cmd.slice(0, 300))
+
+    await setSql('select 1 as before_drop;\nselect drop_connection;\nselect 3 as after_drop;')
+    await placeCursor(['Control+a'])
+    await sentBy(ENTRY['Run button, Editor tab'])
+    const chips = await page.evaluate(() => [...document.querySelectorAll('section[aria-label^="Query "]')].map(e => e.getAttribute('aria-label')))
+    const dropped = await results()
+    check('RES-2 the connection drops mid-run: that statement fails and the ones after it are marked Skipped (Not executed)',
+      /Success/.test(chips[0] || '') && /Failed/.test(chips[1] || '') && /Skipped/.test(chips[2] || '') && /Not executed/.test(dropped), `${JSON.stringify(chips)} ${dropped.slice(0, 200)}`)
+
+    await setSql('select refuse_next')
+    await sentBy(ENTRY['Run button, Editor tab'])
+    await setSql('select 1')
+    await sentBy(ENTRY['Run button, Editor tab'])
+    const failed = await results()
+    check('RES-3 a run that can\'t start (the database refuses the connection) shows Query failed with the reason',
+      /Query failed/.test(failed) && /too many clients/.test(failed) && await waitPill('Connected'), failed.slice(0, 300))
+  })
+
   // ════ EXPLAIN ════
   await section('EXP — Explain, by entry point', async () => {
     await setSql('select 1 as s_one;\nselect 2 as s_two;')
@@ -364,6 +388,53 @@ try {
     await page.click('button[title="Clear search"]')
   })
 
+  await section('XPL — groups, badges, search and keyboard', async () => {
+    const rows = () => page.evaluate(() => [...document.querySelectorAll('[role="treeitem"]')].map(r => r.textContent.trim()))
+    const active = () => page.evaluate(() => {
+      const t = document.querySelector('[role="tree"]')
+      const el = document.getElementById(t?.getAttribute('aria-activedescendant'))
+      return el ? { text: el.textContent.trim(), expanded: el.getAttribute('aria-expanded') } : null
+    })
+    // fold the dataset XPL-7 opened, so every row fits on screen
+    if ((await rows()).some(t => t.startsWith('order_id'))) {
+      await page.evaluate(() => [...document.querySelectorAll('[role="treeitem"]')].find(r => r.textContent.trim().startsWith('dev_orders'))?.click())
+      await sleep(200)
+    }
+    const r = await rows()
+    const order = ['Profile Enabled', 'dev_orders', 'Non Profile Enabled', 'dev_customers', 'Profile Snapshots', 'E2E merge policy',
+      'Profile-Snapshot-Export-e2e', 'System', 'Journeys', 'Segment Snapshot', 'Segmentdefinition-Snapshot-e2e']
+    const at = order.map(o => r.findIndex(t => t.startsWith(o)))
+    check('XPL-8 datasets sit in their groups, in order: Profile Enabled, Non Profile Enabled, Profile Snapshots (under the merge policy), System, Segment Snapshot',
+      at.every((n, i) => n >= 0 && (i === 0 || n > at[i - 1])), JSON.stringify(r))
+    const policy = r.find(t => t.startsWith('E2E merge policy')) || ''
+    check('XPL-9 record counts are formatted, merge policies show their DEFAULT and EDGE ACTIVE badges',
+      r.some(t => t === 'dev_orders1,234,567') && /Default/.test(policy) && /Edge Active/.test(policy), `${policy}; ${r.find(t => t.startsWith('dev_orders'))}`)
+
+    await page.type('input[placeholder="Search datasets…"]', 'MERGE')
+    await sleep(300)
+    const s = await rows()
+    const mark = await page.evaluate(() => [...document.querySelectorAll('[role="tree"] mark')].map(m => m.textContent))
+    check('XPL-10 search matches merge policy names, case-insensitively: the policy\'s snapshots show, others don\'t; the match is highlighted and the group counts matches / total',
+      s.some(t => t.startsWith('Profile-Snapshot-Export-e2e')) && !s.some(t => t.startsWith('dev_orders')) && mark.includes('merge') && s.some(t => t.startsWith('Profile Snapshots') && /1 \/ 1$/.test(t)),
+      `${JSON.stringify(s)} marks ${JSON.stringify(mark)}`)
+    await page.click('button[title="Clear search"]')
+    await sleep(200)
+
+    await page.focus('input[placeholder="Search datasets…"]')
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('End'); const end = await active()
+    await page.keyboard.press('Home'); const home = await active()
+    await page.keyboard.press('Enter'); const closed = await active(); const hidden = !(await rows()).some(t => t.startsWith('dev_orders'))
+    await page.keyboard.press('Space'); const opened = await active()
+    await page.keyboard.press('ArrowDown'); const child = await active()
+    await page.keyboard.press('ArrowLeft'); const parent = await active()
+    await page.keyboard.press('PageDown'); const paged = await active()
+    check('XPL-11 tree keys: End / Home go to the last / first row; Enter collapses, Space expands; ← on a closed row jumps to its parent; PgDn moves down',
+      /^Segmentdefinition-Snapshot-e2e/.test(end?.text) && /^Profile Enabled/.test(home?.text) && closed?.expanded === 'false' && hidden
+        && opened?.expanded === 'true' && /^dev_orders/.test(child?.text) && /^Profile Enabled/.test(parent?.text) && !/^Profile Enabled/.test(paged?.text || 'Profile Enabled'),
+      JSON.stringify({ end, home, closed, hidden, opened, child, parent, paged }))
+  })
+
   // ════ AEP CONNECTION ════
   await section('CON — AEP connection states', async () => {
     const collapsed = !(await page.$('input[type=file] ~ *')) || !(await isDisabled(/^AEP API$/) === false)
@@ -558,6 +629,50 @@ try {
     await page.keyboard.press('Escape')
     check('GRD-8 ← / → on a column edge resize it, Reset widths undoes it; Pin first column toggles the pinned column',
       w1 !== w0 && /px$/.test(w1 || '') && w2 === w0 && pinnedBefore > 0 && pinnedAfter === 0, `widths ${w0} → ${w1} → ${w2}, pinned ${pinnedBefore} → ${pinnedAfter}`)
+
+    // Contains… text filter
+    await page.click('button[aria-label="Filter long_text"]')
+    await page.type('input[aria-label="Show rows where long_text contains"]', 'VALUE 250')
+    await click(/^Done$/)
+    const containsRows = await firstCol()
+    const containsPager = await pager()
+    check('GRD-14 the Contains… filter keeps the rows whose text contains it, ignoring case', containsRows.length === 1 && containsRows[0] === '250' && /of 250/.test(containsPager), `${JSON.stringify(containsRows)} ${containsPager}`)
+    await page.click('button[aria-label="Remove filter on long_text"]')
+
+    // column picker: Show all (note was hidden for GRD-5)
+    await click(/^Columns — /)
+    const searchSmall = !!(await page.$('input[aria-label="Find a column"]'))
+    await click(/^Show all$/)
+    await page.keyboard.press('Escape')
+    const headers = await page.$$eval('th button', bs => bs.map(b => b.textContent.trim()).filter(Boolean))
+
+    // value viewer: expand / collapse all, the JSON text view, copy
+    await page.click('button[aria-label^="View full value of doc, row 1"]')
+    await waitFor(() => !!document.querySelector('[role="dialog"]'))
+    const dialogText = () => page.evaluate(() => document.querySelector('[role="dialog"]')?.innerText || '')
+    await click(/^Collapse all$/); const collapsedText = await dialogText()
+    await click(/^Expand all$/); const expandedText = await dialogText()
+    await page.evaluate(() => [...document.querySelectorAll('[role="dialog"] [role="radio"]')].find(b => b.textContent.trim() === 'JSON')?.click())
+    const raw = await page.evaluate(() => document.querySelector('[role="dialog"] pre')?.textContent || '')
+    await page.evaluate(() => navigator.clipboard.writeText(''))
+    await click(/^Copy value/)
+    await sleep(300)
+    const copiedValue = (await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n') // Windows' clipboard gives CRLF
+    await page.keyboard.press('Escape')
+    check('GRD-16 the value viewer: Collapse all / Expand all fold the tree; JSON shows the formatted text; Copy copies it',
+      !/"x"|\bx\b/.test(collapsedText.split('nested')[1] || '') && /x/.test(expandedText.split('nested')[1] || '') && /"nested": \{/.test(raw) && copiedValue === raw,
+      `collapsed ${JSON.stringify(collapsedText.slice(-80))}, expanded ${JSON.stringify(expandedText.slice(-80))}, raw ${JSON.stringify(raw.slice(0, 60))}, copied same ${copiedValue === raw}`)
+
+    // the column picker's search, on a result with more than 8 columns
+    await setSql('select wide')
+    await sentBy(ENTRY['Run button, Editor tab'])
+    await click(/^Columns — /)
+    await page.type('input[aria-label="Find a column"]', 'C1')
+    const listed = await page.evaluate(() => [...document.querySelectorAll('label')]
+      .filter(l => l.getClientRects().length && l.querySelector('input[type="checkbox"]')).map(l => l.textContent.trim()).filter(t => t !== 'Pin first column'))
+    await page.keyboard.press('Escape')
+    check('GRD-15 Show all brings back hidden columns; past 8 columns the picker has a search, which lists the matching ones (ignoring case)',
+      headers.includes('note') && !searchSmall && JSON.stringify(listed) === '["c1","c10","c11","c12"]', `headers ${JSON.stringify(headers)}, search with 5 columns ${searchSmall}, listed ${JSON.stringify(listed)}`)
   })
 
   // ════ SESSION EXPIRY ════
@@ -606,6 +721,8 @@ try {
       await setClock(first - 570000 - Date.now())
       const shown = await pWait(() => [...document.querySelectorAll('[role="alert"]')].some(a => /Session expires in 9:/.test(a.textContent)))
       const timer = await p.evaluate(() => document.querySelector('[role="timer"]')?.textContent || '')
+      const timerTone = () => p.evaluate(() => document.querySelector('[role="timer"]')?.className.match(/bg-(amber|rose|white)/)?.[1])
+      const amber = await timerTone()
       await pClick('Dismiss')
       const dismissed = await pWait(() => ![...document.querySelectorAll('[role="alert"]')].some(a => /Session expires in/.test(a.textContent)))
       await p.reload({ waitUntil: 'networkidle0' })
@@ -630,6 +747,13 @@ try {
       const second = await expiresAt()
       check('CON-15 Renew session uploads the config again: the warning goes, the sandbox and connection stay, the session is longer',
         back && renewed && gone && kept && second > first, `warning ${back}, renewed ${renewed}, gone ${gone}, kept ${kept}, later ${second > first}`)
+
+      // the countdown's colour: plain, then amber in the last 10 minutes, red in the last 2
+      const plain = await timerTone()
+      await setClock(second - 90000 - Date.now())
+      await sleep(1500)
+      const red = await timerTone()
+      check('CON-17 the countdown is plain, amber in the last 10 minutes and red in the last 2', plain === 'white' && amber === 'amber' && red === 'rose', `${plain} ${amber} ${red}`)
 
       // past the end, not renewed anywhere
       await setClock(second + 5000 - Date.now())

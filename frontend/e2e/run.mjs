@@ -120,12 +120,12 @@ try {
   check('after reload: the sandbox is still selected', await page.evaluate(() => document.querySelector('select')?.value) === 'dev')
 
   // ── Dataset Explorer ──
-  check('Dataset Explorer lists the sandbox datasets', await waitText(/3 datasets/) && /dev_orders/.test(await text()) && /dev_customers/.test(await text()))
+  check('Dataset Explorer lists the sandbox datasets', await waitText(/5 datasets/) && /dev_orders/.test(await text()) && /dev_customers/.test(await text()))
   check('Dataset Explorer groups the profile snapshot under its merge policy, expanded', await waitText(/E2E merge policy/) && /Profile-Snapshot-Export-e2e/.test(await text()))
   await clickText('dev_orders')
   check('opening a dataset loads its schema fields', await waitText(/order_id/))
   const refreshed = await page.evaluate(() => { const b = document.querySelector('button[title="Refresh datasets"]'); b?.click(); return !!b })
-  check('Refresh reloads the datasets and keeps the open schema', refreshed && await waitText(/3 datasets/) && await waitText(/order_id/))
+  check('Refresh reloads the datasets and keeps the open schema', refreshed && await waitText(/5 datasets/) && await waitText(/order_id/))
   check('switching sandbox shows only that sandbox datasets', await selectSandbox('prod') && await waitText(/prod_orders/) && !/dev_orders/.test(await text()))
   check('switching back shows the first sandbox datasets and open schema again', await selectSandbox('dev') && await waitText(/dev_orders/) && !/prod_orders/.test(await text()) && await waitText(/order_id/))
 

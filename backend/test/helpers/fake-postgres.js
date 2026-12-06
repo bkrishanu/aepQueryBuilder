@@ -69,6 +69,8 @@ const resultSet = (cols, rows) => Buffer.concat([rowDescription(cols), ...rows.m
 
 function answer(sql) {
   const q = sql.toLowerCase()
+  if (q.includes('wide')) return resultSet(Array.from({ length: 12 }, (_, i) => [`c${i + 1}`, INT4]), [Array.from({ length: 12 }, (_, i) => i + 1)])
+  if (q.includes('insert into')) return complete('INSERT 0 3') // a command: no columns, rows affected
   if (q.includes('two sets')) return Buffer.concat([resultSet([['a', INT4]], [[1]]), resultSet([['b', TEXT]], [['x'], ['y']])])
   if (q.includes('dup')) return resultSet([['_id', TEXT], ['_id', TEXT]], [['left', 'right']])
   if (q.includes('dates')) return resultSet(Object.entries(DATE_TYPES), [[
@@ -91,6 +93,7 @@ async function startFakePostgres() {
   const sessions = new Map() // pid → { socket, running }
   const cancels = []
   let nextPid = 1000
+  let refuseNext = false // set by a statement containing refuse_next: the next connection is refused
 
   function serve(sock) {
     let buf = Buffer.alloc(0)
@@ -120,6 +123,11 @@ async function startFakePostgres() {
           const user = params[params.indexOf('user') + 1]
           buf = buf.subarray(len)
           started = true
+          if (refuseNext) {
+            refuseNext = false
+            sock.end(errorResponse('53300', 'sorry, too many clients already'))
+            return
+          }
           if (user === 'reject') {
             sock.end(errorResponse('28P01', `password authentication failed for user "${user}"`))
             return
@@ -137,6 +145,8 @@ async function startFakePostgres() {
         if (type === 'X') return sock.end()
         if (type !== 'Q') continue
         const sql = body.toString().replace(/\0$/, '')
+        if (/drop_connection/i.test(sql)) return sock.destroy() // the connection drops mid-run
+        if (/refuse_next/i.test(sql)) refuseNext = true
         if (/stubborn/i.test(sql)) session.running = 'stubborn'
         else if (/slow/i.test(sql)) session.running = 'slow'
         else sock.write(Buffer.concat([answer(sql), ready()]))

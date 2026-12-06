@@ -126,6 +126,12 @@ a history entry that quickly; the test waits for it.
 | GRD-11 | Error with a place (incl. Query Service "line L:C"), Show in editor, SQLSTATE from the message, long messages | As described | E, U (`pgerror.test.js`), L |
 | GRD-12 | Dates and times as the database wrote them | No time-zone shift, microseconds kept | E |
 | GRD-13 | Row limits (per result, per run) | Truncated with a notice | U (backend) |
+| GRD-14 | Contains… filter | Rows whose text contains it, ignoring case | B |
+| GRD-15 | Column picker: Show all; search past 8 columns | Hidden columns back; matching columns listed | B |
+| GRD-16 | Value viewer: Expand all / Collapse all, JSON text view, Copy | Tree folds; formatted text; copied | B |
+| RES-1 | A statement without columns (`INSERT`) | "INSERT · 3 rows affected" | B |
+| RES-2 | The connection drops mid-run | That statement Failed, the rest Skipped (Not executed) | B, U (backend) |
+| RES-3 | The run can't start (database refuses the connection) | Query failed with the reason; still connected | B |
 
 ## Connecting
 
@@ -149,6 +155,7 @@ a history entry that quickly; the test waits for it.
 | CON-14 | Countdown ends, not renewed | Page resets and asks for the config; timer gone, Run disabled | B (browser clock moved forward) |
 | CON-15 | Warning 10 minutes before the end; Renew session | Warning once (not again after Dismiss and a reload); Renew keeps the sandbox and connection and lengthens the session | B (browser clock moved forward) |
 | CON-16 | Sandbox list paging, permission errors, tenant | As described | U (backend) |
+| CON-17 | Countdown colour | Plain, amber in the last 10 minutes, red in the last 2 | B (browser clock moved forward) |
 
 ### Direct Connection
 
@@ -175,6 +182,10 @@ a history entry that quickly; the test waits for it.
 | XPL-5 | Groups, merge policies, Refresh, sandbox switch | As described | E, L |
 | XPL-6 | Code fails to load (new deploy, network) | Says so; Try again | E |
 | XPL-7 | Field paths with arrays | A field in an array of objects copies as `lines[0].sku`; an array of arrays as `tags[0][0]`, typed `array<array<string>>` | B, U (backend parsing) |
+| XPL-8 | Groups | Profile Enabled, Non Profile Enabled, Profile Snapshots (by merge policy), System, Segment Snapshot, in that order | B, U (backend classification) |
+| XPL-9 | Record counts; merge policy badges | `1,234,567`; Default, Edge Active | B |
+| XPL-10 | Search matching a merge policy | Its snapshots shown, others hidden; highlighted; group shows matches / total | B |
+| XPL-11 | Home / End, Enter / Space, ← on a closed row, PgDn | First / last row; collapse / expand; parent; down a page | B |
 
 ## Page
 
@@ -206,4 +217,16 @@ RUN-10, CON-14, CON-15 (the countdown runs on the browser's clock, so the test m
 forward in a browser context of its own), XPL-7 (the fake schema now has arrays) and THM-2
 (the OS setting is emulated). All pass; none found a bug. CAN-6 stays manual: the fake Query
 Service has no long-running write job to cancel.
+
+## Review after `dc4fa9a`
+
+Reading the README section by section against the rows found promises with no browser
+check, hidden behind rows marked "As described": result states (a command without columns, a
+dropped connection, a run that can't start), the Contains… filter, the column picker and the
+value viewer's controls, the Explorer's groups, badges, merge-policy search and tree keys, and
+the countdown's colours. They are rows RES-1–3, GRD-14–16, XPL-8–11 and CON-17. The fake
+services gained what they needed: `insert into`, `drop_connection`, `refuse_next` and `wide`
+statements, and a catalog with a Profile-enabled dataset, an AJO system dataset and a segment
+snapshot. All pass; none found a bug. The one README correction: the column picker's search box
+appears only past 8 columns.
 

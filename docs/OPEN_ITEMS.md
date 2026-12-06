@@ -18,7 +18,8 @@ in `9f45876`; items 64–65 came from reading the files that read had left out, 
 `953fd15`; item 66 came from the full read after that, deployed in `bc988c5`; item 67 came from the
 review after that, deployed in `3e2e58e`; items 68–69 came from building the behaviour matrix
 ([BEHAVIOUR_MATRIX.md](BEHAVIOUR_MATRIX.md)) after that, deployed in `362eda8`; the review after
-that found no bugs and automated five more rows of the matrix (see its last section).
+that found no bugs and automated five more rows of the matrix, and so did the one after `dc4fa9a`,
+which added 11 rows for README promises the matrix had missed (see its last sections).
 
 | # | Item | Kind | Effort | Status |
 |---|------|------|--------|--------|

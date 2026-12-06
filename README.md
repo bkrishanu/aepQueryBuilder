@@ -356,7 +356,7 @@ All of this works on the rows already fetched — nothing re-runs the query.
 | Sort | Click a column header: ascending → descending → unsorted (arrow shows the direction). Numbers, including numeric strings, sort by value; nulls sort last |
 | Filter | The filter icon in a header: **Contains…** text search, plus a checklist of values with counts when the column has ≤ 100 distinct values. Active filters are highlighted in the header and listed above the grid as removable chips; the pager shows *filtered from N* |
 | Resize | Drag a header's right edge (or focus it and use ← / →). **Reset widths** in the column picker undoes it |
-| Show / hide columns | The **Columns** icon opens the column picker (search, show all, pin first column) |
+| Show / hide columns | The **Columns** icon opens the column picker (show all, pin first column; a search box once there are more than 8 columns) |
 | Full value | Click a long or JSON cell (including JSON stored as text), or double-click any cell. JSON and nested XDM objects / arrays open as a collapsible tree (expand / collapse all) with a raw JSON toggle and copy |
 
 ### Copy and download
