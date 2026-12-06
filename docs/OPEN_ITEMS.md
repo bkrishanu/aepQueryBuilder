@@ -10,8 +10,8 @@ from a full read of the whole codebase after that, deployed in `debd4e6`; items 
 second full read after `debd4e6`, deployed in `9e024fd`; items 41–43 came from the review after
 that, deployed in `e3086b4`; items 44–46 came from a full read after `e3086b4`, deployed in
 `6213251`; items 47–49 came from the review after that, deployed in `cc4b2e8`; items 50–52 came
-from the review after that, deployed in `d4b9ea6`; items 53–55 came from a full read after that and
-are fixed.
+from the review after that, deployed in `d4b9ea6`; items 53–55 came from a full read after that, deployed in
+`28c8a55`; the review after that found no bugs (see "Review after `28c8a55`" below).
 
 | # | Item | Kind | Effort | Status |
 |---|------|------|--------|--------|
@@ -477,6 +477,24 @@ Tests: 82 backend (a take-back after the window ended leaves no counter; one of 
 attempts taken back keeps the rest), 45 frontend; the browser test (54 checks) adds the tab
 limit across two browser tabs and Try again in the Dataset Explorer. The new checks fail on
 the code before the fix.
+
+### Review after `28c8a55`
+
+No bugs found. The follow-up work:
+
+- **Dependencies** brought up to date within their version ranges in both apps (express 5.3,
+  axios 1.22, React 19.3.1, CodeMirror, Vite 8.4, @vitejs/plugin-react 6.3, oxlint 1.96 and
+  others); `npm audit` reports no vulnerabilities.
+- **New lint warnings.** oxlint 1.96 adds React rules that flagged `App.jsx`: a ref read while
+  rendering, a state update inside an effect and two functions used before their declaration.
+  The saved connection and the Direct fields are now read once as initial state, and the
+  restore-on-load effect sits after the functions it calls. Lint is clean again.
+- **A browser-test check that depended on timing.** "A tab that is not connected picks up
+  another org" waited for a console notice that an earlier check had already printed, then
+  read the Organization field at once. With the new build it read the field a moment too
+  early. It now waits for a new notice and for the field itself.
+
+Tests: 82 backend, 45 frontend; the browser test's 54 checks pass.
 
 ---
 

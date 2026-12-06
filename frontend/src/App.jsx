@@ -68,13 +68,22 @@ const readStoredConn = () => {
   } catch { return {} }
 }
 
+// The Direct fields this tab last connected with (never the password).
+const readStoredDirect = () => {
+  try {
+    const d = JSON.parse(loadSessionString('direct_conn') || '{}')
+    return d && typeof d === 'object' ? d : {}
+  } catch { return {} }
+}
+const storedText = (v) => (typeof v === 'string' ? v : '')
+
 // ─── main app ─────────────────────────────────────────────────────────────────
 export default function App() {
   // ── connection mode ─────────────────────────────────────────────────────
   // 'aep' = use AEP API + sandbox flow  |  'direct' = manual DB credentials
-  const restoreRef                        = useRef(null)
-  restoreRef.current ??= readStoredConn() // read once, before anything overwrites it
-  const [connMode, setConnMode]           = useState(() => (restoreRef.current.mode === 'direct' ? 'direct' : 'aep'))
+  const [stored]                          = useState(readStoredConn) // read once, before anything overwrites it
+  const [storedDirect]                    = useState(readStoredDirect)
+  const [connMode, setConnMode]           = useState(stored.mode === 'direct' ? 'direct' : 'aep')
 
   // AEP mode state
   // Non-secret summary of the server-side credential session ({ IMS_ORG, expiresAt }).
@@ -87,14 +96,14 @@ export default function App() {
   const [selectedSandbox, setSelectedSandbox] = useState('')
 
   // Direct mode state
-  const [directHost, setDirectHost]       = useState('')
-  const [directPort, setDirectPort]       = useState('')
+  const [directHost, setDirectHost]       = useState(storedText(storedDirect.host))
+  const [directPort, setDirectPort]       = useState(storedText(storedDirect.port))
   // Port used when the field is left blank — owned by the backend (GET /api/config)
   // so a blank port means the same thing in the UI and on the server.
   const [defaultPort, setDefaultPort]     = useState('')
   const shownPort = directPort.trim() || defaultPort
-  const [directDb, setDirectDb]           = useState('')
-  const [directUser, setDirectUser]       = useState('')
+  const [directDb, setDirectDb]           = useState(storedText(storedDirect.dbName))
+  const [directUser, setDirectUser]       = useState(storedText(storedDirect.user))
   const [directPwd, setDirectPwd]         = useState('')
   // Pasted connect string; cleared after a successful parse since it holds the password.
   const [connectString, setConnectString] = useState('')
@@ -155,58 +164,6 @@ export default function App() {
   // ── query tabs (see useQueryTabs) ────────────────────────────────────────
   const tabs = useQueryTabs({ onWarn: (msg) => addLog('warn', msg) })
   const { panes, activePane, paneRefs, savedTabs, setRunningPanes, handlePaneQueryChange, activePaneId, activeRunning, activeCancelling } = tabs
-
-  // Restore state from sessionStorage on mount. A tab that was connected before
-  // a reload reconnects: AEP reloads the sandboxes and connects to the same one;
-  // Direct asks the server whether its cookie still holds the connection.
-  const restoredRef = useRef(false)
-  // runs once, on mount: the functions it calls only use state setters
-  /* oxlint-disable react-hooks/exhaustive-deps */
-  useEffect(() => {
-    if (restoredRef.current) return // React runs mount effects twice in development
-    restoredRef.current = true
-    // Older versions kept the full config (incl. CLIENT_SECRET) here — purge it.
-    removeSessionItem('aep_config')
-    const stored = restoreRef.current
-    api.get('/session')
-      .then(async res => {
-        setSession(res.data)
-        setOrg(res.data.IMS_ORG || '')
-        if (stored.mode === 'direct' || !stored.sandbox) return
-        const list = await loadSandboxes()
-        if (!list?.some(sb => sb.name === stored.sandbox)) return
-        setSelectedSandbox(stored.sandbox)
-        if (stored.connected) await connectSandbox(stored.sandbox)
-      })
-      .catch(() => { /* no active session */ })
-    getServerConfig().then(cfg => { if (cfg?.defaultPort) setDefaultPort(String(cfg.defaultPort)) })
-    const storedDirect = loadSessionString('direct_conn')
-    if (storedDirect) {
-      try {
-        const d = JSON.parse(storedDirect)
-        setDirectHost(d.host || '')
-        setDirectPort(d.port || '')
-        setDirectDb(d.dbName || '')
-        setDirectUser(d.user || '')
-        // password is intentionally NOT restored from storage
-      } catch { /* ignore */ }
-    }
-    if (stored.mode === 'direct' && stored.connected) {
-      api.get('/connect/direct')
-        .then(res => {
-          setDirectHost(res.data.host || '')
-          setDirectPort(res.data.port || '')
-          setDirectDb(res.data.dbName || '')
-          setDirectUser(res.data.user || '')
-          setDirectConn(directIdentity(res.data))
-          setConnStatus('connected')
-          setConfigCollapsed(true)
-          addLog('info', `Still connected to ${res.data.host}/${res.data.dbName} (restored after reload).`)
-        })
-        .catch(() => addLog('info', 'The Direct Connection from before the reload has expired — click Connect.'))
-    }
-  }, [])
-  /* oxlint-enable react-hooks/exhaustive-deps */
 
   // remember this tab's connection for the next reload (see readStoredConn)
   useEffect(() => {
@@ -485,6 +442,47 @@ export default function App() {
       if (seq === connectSeq.current) setConnecting(false)
     }
   }
+
+  // Restore state from sessionStorage on mount. A tab that was connected before
+  // a reload reconnects: AEP reloads the sandboxes and connects to the same one;
+  // Direct asks the server whether its cookie still holds the connection.
+  const restoredRef = useRef(false)
+  // runs once, on mount: the functions it calls only use state setters
+  /* oxlint-disable react-hooks/exhaustive-deps */
+  useEffect(() => {
+    if (restoredRef.current) return // React runs mount effects twice in development
+    restoredRef.current = true
+    // Older versions kept the full config (incl. CLIENT_SECRET) here — purge it.
+    removeSessionItem('aep_config')
+    api.get('/session')
+      .then(async res => {
+        setSession(res.data)
+        setOrg(res.data.IMS_ORG || '')
+        if (stored.mode === 'direct' || !stored.sandbox) return
+        const list = await loadSandboxes()
+        if (!list?.some(sb => sb.name === stored.sandbox)) return
+        setSelectedSandbox(stored.sandbox)
+        if (stored.connected) await connectSandbox(stored.sandbox)
+      })
+      .catch(() => { /* no active session */ })
+    getServerConfig().then(cfg => { if (cfg?.defaultPort) setDefaultPort(String(cfg.defaultPort)) })
+    // (the Direct fields start from storage — see readStoredDirect; never the password)
+    if (stored.mode === 'direct' && stored.connected) {
+      api.get('/connect/direct')
+        .then(res => {
+          setDirectHost(res.data.host || '')
+          setDirectPort(res.data.port || '')
+          setDirectDb(res.data.dbName || '')
+          setDirectUser(res.data.user || '')
+          setDirectConn(directIdentity(res.data))
+          setConnStatus('connected')
+          setConfigCollapsed(true)
+          addLog('info', `Still connected to ${res.data.host}/${res.data.dbName} (restored after reload).`)
+        })
+        .catch(() => addLog('info', 'The Direct Connection from before the reload has expired — click Connect.'))
+    }
+  }, [])
+  /* oxlint-enable react-hooks/exhaustive-deps */
 
   // ── disconnect ───────────────────────────────────────────────────────────
   const handleDisconnect = () => {

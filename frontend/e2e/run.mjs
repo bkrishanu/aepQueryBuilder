@@ -246,9 +246,14 @@ try {
   await clickButton('Disconnect')
   await waitPill('Not connected', 5000)
   await signInElsewhere('OTHER@AdobeOrg')
+  // the same notice is already in the console from the check above: wait for a new one, and for the field
+  const nowForOther = () => page.evaluate(() => (document.body.innerText.match(/session is now for OTHER@AdobeOrg/g) || []).length)
+  const noticesBefore = await nowForOther()
   await clickButton('Load Sandboxes')
+  const pickedUp = await page.waitForFunction((n) => (document.body.innerText.match(/session is now for OTHER@AdobeOrg/g) || []).length > n
+    && document.querySelector('input[readonly]')?.value === 'OTHER@AdobeOrg', { timeout: 15000 }, noticesBefore).then(() => true, () => false)
   check('AEP: a tab that is not connected picks up another org signed in elsewhere, instead of refusing every request',
-    await waitText(/session is now for OTHER@AdobeOrg/) && (await orgField()) === 'OTHER@AdobeOrg' && !/Could not load sandboxes/.test(await text()))
+    pickedUp && !/Could not load sandboxes/.test(await text()), `org field: ${await orgField()}`)
   check('AEP: signing in again after that reconnects', await reconnectAep())
 
   // ── Forget ends the AEP session, copies included ──
