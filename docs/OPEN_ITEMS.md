@@ -8,7 +8,8 @@ No open bugs or security issues; one accepted trade-off is left. Items 1–11 we
 in `144d5cc` / `6ae9e81`; items 19–20 in `87ea638`; items 21–23 in `bf934f5`; item 24 in `2feb877`; items 25–32 came
 from a full read of the whole codebase after that, deployed in `debd4e6`; items 33–40 came from a
 second full read after `debd4e6`, deployed in `9e024fd`; items 41–43 came from the review after
-that, deployed in `e3086b4`; items 44–46 came from a full read after `e3086b4` and are fixed.
+that, deployed in `e3086b4`; items 44–46 came from a full read after `e3086b4`, deployed in
+`6213251`; items 47–49 came from the review after that and are fixed.
 
 | # | Item | Kind | Effort | Status |
 |---|------|------|--------|--------|
@@ -58,6 +59,9 @@ that, deployed in `e3086b4`; items 44–46 came from a full read after `e3086b4`
 | 44 | The sign-in rate limit counted sign-ins that succeeded | Functionality | S | **Done** |
 | 45 | Load Sandboxes read only the first page (200) of the sandbox list | Functionality | S | **Done** |
 | 46 | Two browser tabs could save profiles under the same name | Data | S | **Done** |
+| 47 | Tab moved focus out of a dialog to the page behind it | Accessibility | S | **Done** |
+| 48 | Ctrl+Enter inside a dialog ran the query behind it | Functionality | S | **Done** |
+| 49 | IMPROVEMENTS.md §2.4 described the rate limit as it was before the shared store | Docs | S | **Done** |
 
 ---
 
@@ -401,6 +405,25 @@ HSTS, the Content-Security-Policy and `X-Frame-Options` on the page and `no-stor
 Tests: 80 backend (refused attempts only; a success taken off the shared counter; sandbox list
 across three pages), 45 frontend (name clashes in the profile merge); the browser test's 48
 checks pass.
+
+### 47–49. Review after `6213251`
+
+The changes in `6213251` were read again, with how the rate limiter takes a success back off
+(errors from the store are logged, not raised; a success only cancels its own count, so
+refused attempts still stop at 20 a window) and the sandbox paging's stopping rules.
+
+- **47.** The cell value viewer and the Explain plan dialog dim the page and are marked as
+  modal, but Tab past their last button moved focus to the page behind them, where it couldn't
+  be seen. Tab and Shift+Tab now cycle through the dialog's own controls.
+- **48.** The page-wide Ctrl+Enter shortcut skipped text fields but not dialogs, so pressing it
+  while reading a value or a plan ran the query behind the dialog. It now does nothing while
+  a dialog is open.
+- **49.** IMPROVEMENTS.md §2.4 still said the rate limit was kept in memory per instance; it
+  now describes the shared store and that only refused attempts count.
+
+Tests: 80 backend, 45 frontend; the browser test (50 checks) adds Tab and Shift+Tab staying
+inside the Explain dialog and Ctrl+Enter there not sending a query. Both checks fail on the
+code before the fix.
 
 ---
 

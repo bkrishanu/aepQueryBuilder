@@ -4,7 +4,26 @@ import { createPortal } from 'react-dom'
 // ─── Modal ────────────────────────────────────────────────────────────────────
 // Centered dialog over a dimmed backdrop. Closes on Escape or a click on the
 // backdrop; focus moves into the dialog (an element marked data-autofocus, else
-// the dialog itself) and back to where it was on close.
+// the dialog itself) and back to where it was on close. While it is open, Tab and
+// Shift+Tab cycle through the dialog's own controls and never reach the page behind.
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+/** Keep Tab / Shift+Tab inside `box`. */
+function trapTab(e, box) {
+  if (e.key !== 'Tab' || !box) return
+  const items = [...box.querySelectorAll(FOCUSABLE)].filter(el => el.getClientRects().length)
+  if (!items.length) { e.preventDefault(); box.focus(); return }
+  const first = items[0]
+  const last = items[items.length - 1]
+  const inside = box.contains(document.activeElement)
+  if (e.shiftKey && (!inside || document.activeElement === first || document.activeElement === box)) {
+    e.preventDefault()
+    last.focus()
+  } else if (!e.shiftKey && (!inside || document.activeElement === last)) {
+    e.preventDefault()
+    first.focus()
+  }
+}
 export function Modal({ label, onClose, children, className = 'max-w-3xl' }) {
   const boxRef = useRef(null)
   const onCloseRef = useRef(onClose)
@@ -14,7 +33,10 @@ export function Modal({ label, onClose, children, className = 'max-w-3xl' }) {
     const prev = document.activeElement
     const box = boxRef.current
     ;(box?.querySelector('[data-autofocus]') || box)?.focus()
-    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); onCloseRef.current() } }
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.stopPropagation(); onCloseRef.current() }
+      else trapTab(e, boxRef.current)
+    }
     window.addEventListener('keydown', onKey)
     return () => {
       window.removeEventListener('keydown', onKey)

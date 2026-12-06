@@ -20,7 +20,7 @@ tests and CI in place; the remaining features are not planned. See [§6](#6-what
 | 2.1 | Direct endpoints are an open proxy (SSRF) | Security | M | High | ✅ Done — host/port allow-list plus private-address check |
 | 2.2 | Legacy `api/` functions accept secrets in the body | Security / cleanup | S | High | ✅ Done — `api/` deleted |
 | 2.3 | `cors()` allows every origin | Security | S | Medium | ✅ Done — removed |
-| 2.4 | No rate limiting | Security | S | Medium | ✅ Done — in memory, per instance on Vercel |
+| 2.4 | No rate limiting | Security | S | Medium | ✅ Done — 20 refused attempts per 15 minutes per IP, shared across instances through Redis when configured (in memory per instance otherwise) |
 | 2.5 | `SANDBOX_NAME` not URL-encoded | Security | S | Low | ✅ Done |
 | 2.6 | TLS verification disabled | Security | S | Medium | ✅ Done for Query Service hosts (`PG_TLS_VERIFY=all` for any host) |
 | 3.1 | New IMS token + connection lookup on every query | Performance | M | Medium | ✖ Not planned — [project.md](project.md) requires tokens never be stored |
@@ -355,6 +355,7 @@ From [OPEN_ITEMS.md](OPEN_ITEMS.md):
 | Second full review: an idle tab stuck after another org signed in elsewhere; mode switch during Connect; query tabs added in another browser tab lost; stale sandbox lists; closing a tab left a Query Service write running; no time limit on Adobe calls; a renewal in another tab ignored; Copy on plain http | The tab picks up the new org; switch locked while connecting and stale Connects ignored; tabs save their own changes onto the saved list; Forget / Upload locked while loading and stale lists dropped; the statement goes with the cancel; 30 s limit on every Adobe call; the server is asked before warning or resetting; Copy falls back to the older copy method |
 | Profiles, history and theme read once per browser tab: profiles saved in one tab erased by another | A profile change is applied alone to the saved list; profiles, history and theme are re-read when another browser tab changes them |
 | Sign-ins that succeeded counted towards the rate limit; sandbox lists past 200 cut off; duplicate profile names from two browser tabs | Only refused attempts count; every page of the sandbox list is read; a name taken meanwhile gets " (2)" |
+| Tab left an open dialog for the page behind it; Ctrl+Enter in a dialog ran the query behind it | Tab and Shift+Tab stay inside the dialog; the shortcut does nothing while a dialog is open |
 | **Copy** pasted query data into spreadsheets without formula protection | Copied cells starting with `=`, `+`, `-` or `@` get the same `'` prefix as the CSV download |
 | Malformed session cookie gave 500 everywhere, Forget included; blank page with browser storage blocked; unchecked sandbox names | The cookie counts as missing; storage access is guarded and a top-level error boundary replaces a blank page; `SANDBOX_NAME` checked on every AEP route |
 | Frontend lint warnings | Fixed: the Dataset Explorer derives its per-sandbox view during render instead of copying it in effects; the editor keymap no longer takes a ref; dead code removed |

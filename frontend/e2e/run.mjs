@@ -198,6 +198,28 @@ try {
   check('the query runs (Ctrl+Enter)', q.status() === 200 && /"type":"done"/.test(await q.text()))
   check('the results grid shows the row', await waitText(/1 row · 1 col/))
 
+  // ── a dialog keeps the keyboard: Tab stays inside, Ctrl+Enter runs nothing behind it ──
+  await page.evaluate(() => document.querySelector('button[aria-label^="Explain"]')?.click())
+  await page.waitForSelector('[role="dialog"][aria-modal="true"]', { timeout: 5000 }).catch(() => {})
+  await page.waitForFunction(() => !document.querySelector('[aria-modal="true"] [role="status"]'), { timeout: 10000 }).catch(() => {})
+  const insideDialog = []
+  for (let i = 0; i < 6; i++) {
+    await page.keyboard.press('Tab')
+    insideDialog.push(await page.evaluate(() => !!document.activeElement?.closest('[aria-modal="true"]')))
+  }
+  await page.keyboard.down('Shift'); await page.keyboard.press('Tab'); await page.keyboard.up('Shift')
+  insideDialog.push(await page.evaluate(() => !!document.activeElement?.closest('[aria-modal="true"]')))
+  check('a dialog keeps keyboard focus: Tab and Shift+Tab stay inside it', insideDialog.length === 7 && insideDialog.every(Boolean), JSON.stringify(insideDialog))
+  let ranUnderDialog = false
+  const onQuery = (r) => { if (r.url().endsWith('/api/query')) ranUnderDialog = true }
+  page.on('request', onQuery)
+  await page.keyboard.down('Control'); await page.keyboard.press('Enter'); await page.keyboard.up('Control')
+  await sleep(800)
+  page.off('request', onQuery)
+  await page.keyboard.press('Escape')
+  const dialogClosed = await page.waitForFunction(() => !document.querySelector('[aria-modal="true"]'), { timeout: 5000 }).then(() => true, () => false)
+  check('Ctrl+Enter inside a dialog does not run the query behind it', !ranUnderDialog && dialogClosed)
+
   // ── another browser tab signs in with another org: this one stops, then shows that session ──
   const otherSignIn = await signInElsewhere('OTHER@AdobeOrg')
   await typeSql(page, 'select 1 as x')

@@ -653,13 +653,15 @@ export default function App() {
   }
 
   // Ctrl+Enter outside the editor (the editor handles it itself and marks the
-  // event handled). Text inputs keep their own Enter behaviour.
+  // event handled). Text inputs keep their own Enter behaviour, and nothing runs
+  // while a dialog (value viewer, Explain plan) is open over the page.
   const executeRef = useRef(handleExecute)
   useLayoutEffect(() => { executeRef.current = handleExecute })
   useEffect(() => {
     const onKey = (e) => {
       if (e.defaultPrevented || e.repeat || !isRunShortcut(e)) return
       if (e.target.closest?.('input, textarea, select, [contenteditable="true"]')) return
+      if (document.querySelector('[aria-modal="true"]')) return
       e.preventDefault()
       executeRef.current()
     }
