@@ -31,8 +31,10 @@ const BROWSERS = [
 ]
 
 let failures = 0
+// on GitHub Actions a failure is also written as an annotation, shown on the run's page
+const annotate = (text) => { if (process.env.GITHUB_ACTIONS) console.log(`::error::${String(text).slice(0, 2000).replace(/%/g, '%25').replace(/\r?\n/g, '%0A')}`) }
 const check = (name, ok, detail = '') => {
-  if (!ok) failures++
+  if (!ok) { failures++; annotate(`FAIL ${name}${detail ? ` — ${detail}` : ''}`) }
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${!ok && detail ? `  — ${detail}` : ''}`)
 }
 const sleep = (ms) => new Promise(r => setTimeout(r, ms))
@@ -447,6 +449,7 @@ try {
   check('no unexpected console errors', errors.length === 0, errors.join(' | '))
 } catch (err) {
   failures++
+  annotate(`FAIL ${err.stack || err.message}`)
   console.log(`FAIL  ${err.message}`)
 } finally {
   await browser?.close()
