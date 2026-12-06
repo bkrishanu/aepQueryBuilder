@@ -15,6 +15,7 @@ import { C } from './tokens.js'
 import { cellText, jsonValue, prettyValue, tsvField, toCSV, toJSON, downloadFile, exportFileName } from './cellValues.js'
 import { splitStatements, RUN_SHORTCUT, isQsCancellable, isQueryServiceTarget } from './sqlStatements.js'
 import { copyText } from './clipboard.js'
+import { newerVersionDeployed, NEW_VERSION_MESSAGE } from './appVersion.js'
 // sql-formatter is only needed once someone formats, so it is loaded on first use
 let sqlFormatModule = null
 const loadSqlFormat = () => (sqlFormatModule ??= import('./sqlFormat.js').catch(err => {
@@ -371,7 +372,9 @@ const QueryPane = forwardRef(function QueryPane({
       const mod = await loadSqlFormat()
       formatSql = (sql) => mod.formatSql(sql, { nestedComments })
     } catch {
-      addLog('error', 'Could not load the SQL formatter — check your connection and try again.')
+      addLog('error', (await newerVersionDeployed())
+        ? `Could not load the SQL formatter. ${NEW_VERSION_MESSAGE}`
+        : 'Could not load the SQL formatter — check your connection and try again.')
       return
     }
     try {

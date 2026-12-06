@@ -9,7 +9,8 @@ in `144d5cc` / `6ae9e81`; items 19–20 in `87ea638`; items 21–23 in `bf934f5`
 from a full read of the whole codebase after that, deployed in `debd4e6`; items 33–40 came from a
 second full read after `debd4e6`, deployed in `9e024fd`; items 41–43 came from the review after
 that, deployed in `e3086b4`; items 44–46 came from a full read after `e3086b4`, deployed in
-`6213251`; items 47–49 came from the review after that and are fixed.
+`6213251`; items 47–49 came from the review after that, deployed in `cc4b2e8`; items 50–52 came
+from the review after that and are fixed.
 
 | # | Item | Kind | Effort | Status |
 |---|------|------|--------|--------|
@@ -62,6 +63,9 @@ that, deployed in `e3086b4`; items 44–46 came from a full read after `e3086b4`
 | 47 | Tab moved focus out of a dialog to the page behind it | Accessibility | S | **Done** |
 | 48 | Ctrl+Enter inside a dialog ran the query behind it | Functionality | S | **Done** |
 | 49 | IMPROVEMENTS.md §2.4 described the rate limit as it was before the shared store | Docs | S | **Done** |
+| 50 | After a deploy, an open page blamed the connection when Format or the Dataset Explorer failed to load, and the explorer took the whole page down | Functionality | S | **Done** |
+| 51 | `backend/.env.example` said every credential check counts towards the rate limit | Docs | S | **Done** |
+| 52 | `.gitignore` missed `.env.*` files other than `.env.local` and `.env.production` | Security | S | **Done** |
 
 ---
 
@@ -424,6 +428,27 @@ refused attempts still stop at 20 a window) and the sandbox paging's stopping ru
 Tests: 80 backend, 45 frontend; the browser test (50 checks) adds Tab and Shift+Tab staying
 inside the Explain dialog and Ctrl+Enter there not sending a query. Both checks fail on the
 code before the fix.
+
+### 50–52. Review after `cc4b2e8`
+
+The dialog changes in `cc4b2e8` were read again, with what happens to a page that stays open
+while a new version is deployed (each deploy replaces the files the app loads on first use).
+
+- **50.** The Dataset Explorer and the SQL formatter load their code the first time they are
+  used. A page opened before a deploy can no longer fetch those files: Format then said to
+  check the connection, and switching to AEP replaced the whole page with "Something went
+  wrong". The app now checks whether the site serves a newer version. If so, Format says a
+  newer version was deployed and to reload, and the explorer panel says the same with a
+  Reload button while the rest of the page keeps working. A real network error still gets
+  the connection message.
+- **51.** `backend/.env.example` still said 20 credential checks per 15 minutes; it now says
+  only refused checks count.
+- **52.** `.gitignore` listed `.env`, `.env.local` and `.env.production` only, so a file such
+  as `.env.staging` could be committed. It now ignores `.env.*` except `.env.example`.
+
+Tests: 80 backend, 45 frontend; the browser test (52 checks) adds Format and the Dataset
+Explorer on a page whose build was replaced by a deploy. Both checks fail on the code before
+the fix.
 
 ---
 

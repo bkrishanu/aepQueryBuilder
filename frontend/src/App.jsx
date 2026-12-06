@@ -20,9 +20,28 @@ import ConnectionCard from './ConnectionCard.jsx'
 import AepConnectionForm from './AepConnectionForm.jsx'
 import DirectConnectionForm from './DirectConnectionForm.jsx'
 import ConsolePanel from './ConsolePanel.jsx'
+import { newerVersionDeployed, NEW_VERSION_MESSAGE } from './appVersion.js'
 
 // The Dataset Explorer is AEP-only, so Direct Connection users never download it.
-const DatasetExplorer = lazy(() => import('./DatasetExplorer.jsx'))
+// If its file can't be fetched (a newer build replaced it, or the network
+// failed) the panel says so instead of the whole page failing.
+const DatasetExplorer = lazy(() => import('./DatasetExplorer.jsx').catch(async () => {
+  const newer = await newerVersionDeployed()
+  return { default: () => <ExplorerUnavailable newer={newer} /> }
+}))
+
+function ExplorerUnavailable({ newer }) {
+  return (
+    <aside aria-label="Dataset Explorer" className="bg-surface rounded-2xl border border-slate-200 shadow-sm min-w-0 h-auto lg:h-[calc(100vh-7rem)] lg:min-h-[420px] flex flex-col items-center justify-center gap-3 p-6 text-center">
+      <p role="alert" className="text-xs text-slate-600 leading-relaxed">
+        {newer ? NEW_VERSION_MESSAGE : 'The Dataset Explorer could not be loaded — check your connection, then reload the page (your query tabs are saved in this browser).'}
+      </p>
+      <button type="button" onClick={() => window.location.reload()} className="text-xs font-semibold text-blue-600 hover:text-blue-700">
+        Reload
+      </button>
+    </aside>
+  )
+}
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 const ts = () => new Date().toISOString().replace('T', ' ').slice(0, 23)

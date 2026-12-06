@@ -464,6 +464,32 @@ try {
 
   check('a query tab added in another browser tab is kept when this one saves', savedTabs.some(s => /only_in_e/.test(s)) && savedTabs.some(s => /edited_in_d/.test(s)), JSON.stringify(savedTabs))
 
+  // ── a newer build deployed while the page was open ──
+  // The page's on-demand files are gone (404) and the site serves another entry
+  // script: Format and the Dataset Explorer say so; the page keeps working.
+  const stale = await browser.newPage()
+  await stale.goto(SITE, { waitUntil: 'networkidle0' })
+  await stale.evaluate(() => sessionStorage.setItem('aep_conn', JSON.stringify({ mode: 'direct' })))
+  await stale.reload({ waitUntil: 'networkidle0' })
+  await stale.setRequestInterception(true)
+  stale.on('request', (r) => {
+    const path = new URL(r.url()).pathname
+    if (/^\/assets\/(DatasetExplorer|sqlFormat)-/.test(path)) return r.respond({ status: 404, contentType: 'text/plain', body: 'Not found' })
+    if (path === '/' && r.resourceType() === 'fetch') {
+      return r.respond({ status: 200, contentType: 'text/html', body: '<!doctype html><script type="module" src="/assets/index-NEWBUILD.js"></script>' })
+    }
+    return r.continue()
+  })
+  await typeSql(stale, 'select 1')
+  await stale.evaluate(() => document.querySelector('button[aria-label^="Format SQL"]')?.click())
+  const formatNotice = await stale.waitForFunction(() => /newer version of the app was deployed/.test(document.body.innerText), { timeout: 10000 }).then(() => true, () => false)
+  check('Format after a new deploy says a newer version is live, instead of blaming the connection', formatNotice)
+  await stale.evaluate(() => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'AEP API')?.click())
+  const explorerNotice = await stale.waitForFunction(() => document.querySelector('aside[aria-label="Dataset Explorer"] [role="alert"]')?.textContent.includes('newer version'), { timeout: 10000 }).then(() => true, () => false)
+  const pageAlive = await stale.evaluate(() => !/Something went wrong/.test(document.body.innerText) && !!document.querySelector('.cm-content'))
+  check('the Dataset Explorer after a new deploy says so in its panel; the rest of the page keeps working', explorerNotice && pageAlive)
+  await stale.close()
+
   const csp = await page.evaluate(() => JSON.parse(sessionStorage.getItem('__csp') || '[]'))
   check('no Content-Security-Policy violations', csp.length === 0, csp.join(' | '))
   // 401s are expected: the reload probes and the checks after Disconnect
