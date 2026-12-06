@@ -393,6 +393,47 @@ try {
   await typeSql(tabD, 'select 1 as edited_in_d'); await sleep(1000)
   const savedTabs = await tabD.evaluate(() => JSON.parse(localStorage.getItem('aepqe.tabs.v1')).tabs.map(t => t.sql))
   await tabD.close()
+  // ── profiles, history and theme with the app open in two browser tabs ──
+  const tabF = await browser.newPage()
+  await tabF.goto(SITE, { waitUntil: 'networkidle0' })
+  // a query run in another browser tab shows in this tab's History panel
+  await tabF.evaluate(() => {
+    const all = JSON.parse(localStorage.getItem('aepqe.history.v1') || '{}')
+    for (const t of Object.keys(all)) all[t].unshift({ id: 'other-tab', query: 'select 42 as from_other_tab', executedAt: Date.now(), duration: 1, rowCount: 1, status: 'success' })
+    localStorage.setItem('aepqe.history.v1', JSON.stringify(all))
+  })
+  await page.bringToFront()
+  await sleep(300)
+  await page.evaluate(() => document.querySelector('button[aria-label="Query history"]')?.click())
+  check('the History panel shows a query run in another browser tab', await waitText(/from_other_tab/, 5000))
+  await page.keyboard.press('Escape')
+  const saveProfile = async (p, host, name) => {
+    await p.bringToFront()
+    await p.evaluate(() => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Direct Connection')?.click())
+    const hostInput = await p.$('input[placeholder^="e.g. foo"]')
+    await hostInput.click({ clickCount: 3 }); await hostInput.type(host)
+    await p.evaluate(() => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Save as new')?.click())
+    const nameInput = await p.waitForSelector('input#direct-profile')
+    await nameInput.click()
+    await p.keyboard.down('Control'); await p.keyboard.press('KeyA'); await p.keyboard.up('Control')
+    await nameInput.type(name)
+    await p.keyboard.press('Enter'); await sleep(300)
+  }
+  await saveProfile(page, 'a.example', 'profile_from_first_tab')
+  await saveProfile(tabF, 'b.example', 'profile_from_second_tab')
+  const profileNames = await page.evaluate(() => JSON.parse(localStorage.getItem('aepqe.profiles.v1')).map(p => p.name))
+  const firstTabOptions = await page.evaluate(() => [...document.querySelectorAll('#direct-profile option')].map(o => o.textContent))
+  check('profiles saved in two browser tabs are all kept, and each tab lists them',
+    profileNames.includes('profile_from_first_tab') && profileNames.includes('profile_from_second_tab') && firstTabOptions.includes('profile_from_second_tab'), JSON.stringify(profileNames))
+  // the theme follows a change made in another browser tab
+  const darkBefore = await page.evaluate(() => document.documentElement.classList.contains('dark'))
+  await tabF.evaluate((dark) => document.querySelector(`[data-theme-option="${dark ? 'light' : 'dark'}"]`)?.click(), darkBefore)
+  await sleep(800)
+  const darkAfter = await page.evaluate(() => document.documentElement.classList.contains('dark'))
+  await tabF.evaluate(() => document.querySelector('[data-theme-option="system"]')?.click())
+  await tabF.close()
+  check('the theme follows a change made in another browser tab', darkAfter !== darkBefore)
+
   check('a query tab added in another browser tab is kept when this one saves', savedTabs.some(s => /only_in_e/.test(s)) && savedTabs.some(s => /edited_in_d/.test(s)), JSON.stringify(savedTabs))
 
   const csp = await page.evaluate(() => JSON.parse(sessionStorage.getItem('__csp') || '[]'))

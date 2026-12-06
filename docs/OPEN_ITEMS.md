@@ -7,7 +7,8 @@ No open bugs or security issues; one accepted trade-off is left. Items 1–11 we
 `6082d4b` and `5e9d003`, items 12–15 in `a8cb02f`, all checked on the live site; items 16–18
 in `144d5cc` / `6ae9e81`; items 19–20 in `87ea638`; items 21–23 in `bf934f5`; item 24 in `2feb877`; items 25–32 came
 from a full read of the whole codebase after that, deployed in `debd4e6`; items 33–40 came from a
-second full read after `debd4e6` and are fixed.
+second full read after `debd4e6`, deployed in `9e024fd`; items 41–43 came from the review after
+that and are fixed.
 
 | # | Item | Kind | Effort | Status |
 |---|------|------|--------|--------|
@@ -51,6 +52,9 @@ second full read after `debd4e6` and are fixed.
 | 38 | Calls to Adobe's APIs had no time limit | Robustness | S | **Done** |
 | 39 | A session renewed in another browser tab still expired in this one | Functionality | S | **Done** |
 | 40 | Copy in the results grid failed silently on plain http | Functionality | S | **Done** |
+| 41 | Saved Direct profiles were lost with the app open in two browser tabs | Data loss | S | **Done** |
+| 42 | The History panel didn't show queries run in another browser tab | Functionality | S | **Done** |
+| 43 | A theme change in one browser tab didn't reach the others | Cosmetic | S | **Done** |
 
 ---
 
@@ -346,6 +350,29 @@ picking up another org, Forget and Upload locked while sandboxes load, the mode 
 while connecting, closing a query tab cancels with its statement, and a query tab added in
 another browser tab kept. #38 was also checked against the real Adobe APIs; #40 needs a
 plain-http page, which the browser test doesn't serve.
+
+### 41–43. Review after `9e024fd`
+
+The 16 files changed in `9e024fd` were read again, `npm audit` was run (0 vulnerabilities in
+both apps), and every value kept in browser storage was checked with the app open in two
+browser tabs. Query tabs were covered by items 26 and 35; three other values were read once,
+when the page opened:
+
+- **41.** Saved Direct profiles: each browser tab saved its whole list, so a profile saved in
+  one tab was erased when another tab saved or deleted one (reproduced). A change now applies
+  only itself (added, edited, renamed or deleted profile) to the list saved at that moment,
+  and every tab re-reads the list when another tab changes it.
+- **42.** The History panel showed queries run in another browser tab only after the sandbox or
+  host changed (nothing was lost: the next run here read storage afresh). It now re-reads
+  history when another tab changes it.
+- **43.** A theme chosen in one browser tab reached the others only on reload. They now follow.
+
+All three listen for the browser's `storage` event, which tells a page that another tab of
+the same site changed `localStorage`.
+
+Tests: 77 backend, 43 frontend (profile changes merged onto the saved list); the browser test
+(48 checks) adds profiles saved in two browser tabs, history from another browser tab, and the
+theme following another browser tab.
 
 ---
 

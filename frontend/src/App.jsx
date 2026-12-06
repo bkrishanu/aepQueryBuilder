@@ -9,11 +9,11 @@ import ThemeToggle from './ThemeToggle.jsx'
 import { SessionTimer, SessionWarning } from './Session.jsx'
 import HistoryPanel from './HistoryPanel.jsx'
 import { loadHistory, addHistory, removeHistory, clearHistory } from './queryHistory.js'
-import { loadProfiles, saveProfiles } from './profiles.js'
+import { loadProfiles, saveProfiles, mergeProfileChanges } from './profiles.js'
 import { C } from './tokens.js'
 import { Logo, StatusPill } from './ui.jsx'
 import { parseConnectString } from './connectString.js'
-import { loadSessionString, saveSessionString, removeSessionItem } from './storage.js'
+import { STORAGE_KEYS, loadSessionString, saveSessionString, removeSessionItem } from './storage.js'
 import { useQueryTabs } from './useQueryTabs.js'
 import QueryTabs from './QueryTabs.jsx'
 import ConnectionCard from './ConnectionCard.jsx'
@@ -608,10 +608,25 @@ export default function App() {
   }
 
   // ── saved Direct Connection profiles ─────────────────────────────────────
+  // `list` is this page's list after one change (add, update, rename, delete).
+  // Only that change is applied, to the profiles saved right now, so profiles
+  // another browser tab saved meanwhile are kept.
   const setProfiles = (list) => {
-    setProfilesState(list)
-    if (!saveProfiles(list)) addLog('warn', 'Could not save profiles — browser storage is unavailable or full.')
+    const merged = mergeProfileChanges(loadProfiles(), profiles, list)
+    setProfilesState(merged)
+    if (!saveProfiles(merged)) addLog('warn', 'Could not save profiles — browser storage is unavailable or full.')
   }
+
+  // Another browser tab changed saved profiles or query history: show them now,
+  // so this tab works from the saved copy (the theme follows in useTheme).
+  useEffect(() => {
+    const onStorage = (e) => {
+      if (e.key === STORAGE_KEYS.profiles || e.key === null) setProfilesState(loadProfiles())
+      if (e.key === STORAGE_KEYS.history || e.key === null) setHistoryCache({ target: null, list: [] }) // re-read on the next render
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
 
   const applyProfile = (p) => {
     setDirectHost(p.host)

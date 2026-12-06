@@ -51,6 +51,13 @@ export function useTheme() {
     return () => mq?.removeEventListener('change', onChange)
   }, [preference])
 
+  // another browser tab changed the theme: follow it
+  useEffect(() => {
+    const onStorage = (e) => { if (e.key === STORAGE_KEYS.theme || e.key === null) setPreferenceState(readPreference()) }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
+
   const setPreference = useCallback((p) => {
     if (!THEMES.includes(p)) return
     saveString(STORAGE_KEYS.theme, p)
