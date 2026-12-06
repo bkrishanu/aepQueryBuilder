@@ -1,4 +1,5 @@
 import { useState, useRef, useMemo, useCallback, useEffect, forwardRef, useImperativeHandle } from 'react'
+import { flushSync } from 'react-dom'
 import api, { isSessionError, notifySessionExpired, isDirectSessionError, notifyDirectSessionExpired, isConnectionChanged, notifyConnectionChanged } from './api.js'
 import {
   LoaderCircle, Copy, Check, Table2, CircleCheck, CircleAlert, OctagonX, Square,
@@ -382,14 +383,18 @@ const QueryPane = forwardRef(function QueryPane({
     try {
       outcome = editorRef.current?.format(formatSql)
       if (outcome == null) {
-        // Results sub-tab is showing, so the editor isn't mounted: format the text itself
+        // the editor isn't created yet: format the text itself
         if (!query.trim()) outcome = 'empty'
         else {
           const formatted = formatSql(query) + '\n'
           outcome = formatted === query ? 'unchanged' : 'document'
           if (outcome === 'document') handleQueryChange(formatted)
         }
-        setActiveTab('editor')
+      }
+      if (activeTab !== 'editor') {
+        // formatted from the Results tab: show the editor, ready for Ctrl+Z
+        flushSync(() => setActiveTab('editor'))
+        editorRef.current?.focus()
       }
     } catch (err) {
       addLog('warn', `Could not format: ${err.message}.`)
@@ -557,9 +562,10 @@ const QueryPane = forwardRef(function QueryPane({
       <div className={`${C.cardBg} rounded-b-2xl flex flex-col flex-1 min-w-0`}>
 
         {/* Query Editor */}
-        {activeTab === 'editor' && (
-          // grows with the workspace card (viewport height on large screens); 420px floor
-          <div className="flex flex-col flex-1 min-h-[420px] p-3 sm:p-4 gap-3">
+        {/* kept mounted while Results shows, so Run still knows the cursor and
+            selection, and Ctrl+Z still has the edits */}
+        {/* grows with the workspace card (viewport height on large screens); 420px floor */}
+        <div className={activeTab === 'editor' ? 'flex flex-col flex-1 min-h-[420px] p-3 sm:p-4 gap-3' : 'hidden'}>
             <div className="flex items-center justify-between shrink-0">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">SQL Query</span>
               {executing ? (
@@ -583,13 +589,13 @@ const QueryPane = forwardRef(function QueryPane({
                 onRun={onRun}
                 onFormat={format}
                 error={editorError}
+                visible={activeTab === 'editor'}
                 dark={dark}
                 placeholder="SELECT * FROM your_dataset LIMIT 10;"
               />
               </div>
             </div>
-          </div>
-        )}
+        </div>
 
         {/* Results */}
         {activeTab === 'results' && (

@@ -14,7 +14,8 @@ from the review after that, deployed in `d4b9ea6`; items 53–55 came from a ful
 `28c8a55`; the review after that found no bugs (see "Review after `28c8a55`" below); items 56–58
 came from a browser walk-through of the live site with real credentials after `74e61e8`, deployed
 in `c056c0d` / `8abb93f`; items 59–63 came from a full read and walk-through after that, deployed
-in `9f45876`; items 64–65 came from reading the files that read had left out.
+in `9f45876`; items 64–65 came from reading the files that read had left out, deployed in
+`953fd15`; item 66 came from the full read after that.
 
 | # | Item | Kind | Effort | Status |
 |---|------|------|--------|--------|
@@ -83,6 +84,7 @@ in `9f45876`; items 64–65 came from reading the files that read had left out.
 | 63 | Query history that browser storage held in a damaged form stopped every later history save | Robustness | S | **Done** |
 | 64 | Sorting put bigints past 2^53 (and long decimals) out of order when they differed only in their last digits | Functionality | S | **Done** |
 | 65 | A postgres:// URI with an IPv6 address filled the host as `[::1]`, which Connect refused | Functionality | S | **Done** |
+| 66 | Run, Ctrl+Enter or Explain with the Results tab showing ran every statement in the editor, not the one under the cursor | Functionality | S | **Done** |
 
 ---
 
@@ -598,6 +600,26 @@ Tests: 53 frontend (bigints and long decimals sorted by their digits; an IPv6 UR
 on the code before the fix), 94 backend; the browser test's 57 checks and the Playwright
 walk-through (55 checks) pass on this build against the real Query Service, and a browser check
 sorts Query Service bigints past 2^53 correctly (the live site, before the fix, does not).
+
+### 66. Full read after `953fd15`
+
+The whole codebase was read again, backend and frontend, and the browser test and the
+Playwright walk-through were run against the real Query Service.
+
+- **66.** The editor was taken off the page while a query tab showed its **Results** tab. Run
+  (the toolbar button, or Ctrl+Enter outside the editor) and Explain then had no cursor to go
+  by and ran every statement in the editor, not the selection or the statement under the
+  cursor as the README says. Returning to the editor also lost the cursor, the selection and the
+  undo history, so Ctrl+Z couldn't undo a Format done from the Results tab. The editor now
+  stays on the page, hidden, while Results shows. Run and Explain use its cursor and selection,
+  and Format from the Results tab shows the editor with the keyboard focus in it, ready for
+  Ctrl+Z.
+
+Tests: the browser test checks that Run from the Results tab sends the same statement as from
+the editor, and that Ctrl+Z undoes a Format done from the Results tab. Both fail on the code
+before the fix. The browser test's 59 checks, the Playwright walk-through (55 checks) and the
+same two checks against the real Query Service pass on this build; 53 frontend and 94 backend
+tests pass, lint is clean and `npm audit` finds nothing in either app.
 
 ---
 

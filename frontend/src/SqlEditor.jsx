@@ -234,9 +234,10 @@ const jumped = new WeakSet()
 /**
  * Show `error` ({ from, statement, position, message }) in the view: from is the
  * statement's offset in the document, position Postgres' 1-based offset in it.
- * Skipped when the statement text has since been edited.
+ * Skipped when the statement text has since been edited. The cursor moves to it
+ * only once the editor is `visible` (a hidden one can't scroll or take focus).
  */
-function applyError(view, error) {
+function applyError(view, error, visible) {
   if (!error) {
     if (view.state.field(errorField).size) view.dispatch({ effects: setErrorEffect.of(null) })
     return
@@ -248,7 +249,7 @@ function applyError(view, error) {
   if (pos >= from + statement.length && pos > from) pos-- // "at end of input" → last character
   const [tFrom, tTo] = tokenAt(doc, pos)
   const effects = [setErrorEffect.of({ from: tFrom, to: Math.min(tTo, from + statement.length), message })]
-  if (jumped.has(error)) { view.dispatch({ effects }); return }
+  if (!visible || jumped.has(error)) { view.dispatch({ effects }); return }
   jumped.add(error)
   view.dispatch({ effects, selection: { anchor: tFrom }, scrollIntoView: true })
   view.focus()
@@ -261,10 +262,12 @@ function applyError(view, error) {
  * `onRun`, the same action as the Run button. `format()` (see formatInView) lays
  * out the SQL; Ctrl+Shift+F (Cmd+Shift+F) calls `onFormat`, the same action as
  * the Format SQL button. `error` (see applyError) marks
- * where the server reported a SQL error and moves the cursor there once.
+ * where the server reported a SQL error and moves the cursor there once, when
+ * the editor is `visible` (it stays mounted, hidden, while the Results tab shows,
+ * so the cursor, selection and undo history are kept).
  * `dark` switches to the dark editor theme.
  */
-const SqlEditor = forwardRef(function SqlEditor({ value, onChange, placeholder, onRun, onFormat, error, dark = false }, ref) {
+const SqlEditor = forwardRef(function SqlEditor({ value, onChange, placeholder, onRun, onFormat, error, visible = true, dark = false }, ref) {
   const cmRef = useRef(null)
   // the handlers the keymap calls; set again when the editor is created (below)
   useLayoutEffect(() => {
@@ -285,16 +288,23 @@ const SqlEditor = forwardRef(function SqlEditor({ value, onChange, placeholder, 
       const view = cmRef.current?.view
       return view ? formatInView(view, formatSql) : null
     },
+    /** Put the keyboard focus in the editor, keeping its cursor in view. */
+    focus() {
+      const view = cmRef.current?.view
+      if (!view) return
+      view.focus()
+      view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head) })
+    },
   }))
 
-  // the editor mounts after the error is known (Results → Editor tab), so apply
-  // it both on creation and whenever it changes
-  const errorRef = useRef(error)
-  useLayoutEffect(() => { errorRef.current = error })
+  // the error is known while the editor is hidden (Results tab), so apply it on
+  // creation, whenever it changes, and when the editor is shown again
+  const errorRef = useRef({ error, visible })
+  useLayoutEffect(() => { errorRef.current = { error, visible } })
   useEffect(() => {
     const view = cmRef.current?.view
-    if (view) applyError(view, error)
-  }, [error])
+    if (view) applyError(view, error, visible)
+  }, [error, visible])
 
   // Stable extensions, so CodeMirror is only reconfigured when the theme changes.
   const extensions = useMemo(() => [
@@ -314,7 +324,7 @@ const SqlEditor = forwardRef(function SqlEditor({ value, onChange, placeholder, 
       extensions={extensions}
       onCreateEditor={view => {
         editorHandlers.set(view, { onRun, onFormat })
-        applyError(view, errorRef.current)
+        applyError(view, errorRef.current.error, errorRef.current.visible)
       }}
       theme="none"        // we supply our own theme above
       basicSetup={{

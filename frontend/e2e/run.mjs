@@ -343,6 +343,27 @@ try {
   const fullShown = await waitText(/END_OF_MESSAGE/) && await waitText(/Show less/)
   check('a very long error message is cut short, and Show more shows all of it', clippedShown && fullShown, `clipped ${clippedShown}, full ${fullShown}`)
 
+  // ── with the Results tab showing, Run and Format still work on the editor as left ──
+  await typeSql(page, 'select 1 as first_one;\nselect 2 as second_one;') // the cursor ends in the second statement
+  const isQueryRequest = (r) => /\/api\/query(\/direct)?$/.test(r.url())
+  let sent = page.waitForRequest(isQueryRequest, { timeout: 15000 })
+  await page.keyboard.down('Control'); await page.keyboard.press('Enter'); await page.keyboard.up('Control')
+  const fromEditor = JSON.parse((await sent).postData()).queries
+  await waitText(/1 row · 1 col/)
+  sent = page.waitForRequest(isQueryRequest, { timeout: 15000 })
+  await page.click('button[aria-label^="Run query"]')
+  const fromResults = JSON.parse((await sent).postData()).queries
+  check('Run from the Results tab runs the statement under the cursor, as from the editor (not every statement)',
+    fromEditor.length === 1 && /second_one/.test(fromEditor[0]) && JSON.stringify(fromResults) === JSON.stringify(fromEditor), `${JSON.stringify(fromEditor)} then ${JSON.stringify(fromResults)}`)
+  await waitText(/1 row · 1 col/)
+  const beforeFormat = await editorText(page)
+  await page.click('button[aria-label^="Format SQL"]')
+  await page.waitForFunction((t) => [...document.querySelectorAll('.cm-content .cm-line')].map(l => l.textContent).join('\n') !== t, { timeout: 10000 }, beforeFormat).catch(() => {})
+  const afterFormat = await editorText(page)
+  await page.keyboard.down('Control'); await page.keyboard.press('KeyZ'); await page.keyboard.up('Control')
+  check('Format from the Results tab shows the editor, and Ctrl+Z undoes it', afterFormat !== beforeFormat && /SELECT/.test(afterFormat) && await editorText(page) === beforeFormat,
+    `${JSON.stringify(beforeFormat)} → ${JSON.stringify(afterFormat)} → ${JSON.stringify(await editorText(page))}`)
+
   // ── another browser tab connects elsewhere: this one stops instead of running there ──
   const other = await browser.newPage()
   await other.goto(SITE, { waitUntil: 'networkidle0' })

@@ -332,7 +332,7 @@ Statements end with `;`. Semicolons inside strings, quoted identifiers, `$$` bod
 
 When several statements run, each gets its own result block marked **Success** or **Failed** (with the PostgreSQL error and its line/column). A failing statement doesn't stop the ones after it. A second Run while a query is in flight is ignored.
 
-Each tab has **Editor** and **Results** sub-tabs; Results shows a row-count badge after a query runs (or the number of result sets, red if any failed).
+Each tab has **Editor** and **Results** sub-tabs; Results shows a row-count badge after a query runs (or the number of result sets, red if any failed). Run, Explain and Format work from either sub-tab and go by the editor's cursor and selection, which are kept while Results shows (as is Ctrl+Z).
 
 ---
 
