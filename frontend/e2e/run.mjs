@@ -410,17 +410,20 @@ try {
   const saveProfile = async (p, host, name) => {
     await p.bringToFront()
     await p.evaluate(() => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Direct Connection')?.click())
-    const hostInput = await p.$('input[placeholder^="e.g. foo"]')
+    const hostInput = await p.waitForSelector('input[placeholder^="e.g. foo"]', { timeout: 10000 })
     await hostInput.click({ clickCount: 3 }); await hostInput.type(host)
     await p.evaluate(() => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Save as new')?.click())
     const nameInput = await p.waitForSelector('input#direct-profile')
     await nameInput.click()
     await p.keyboard.down('Control'); await p.keyboard.press('KeyA'); await p.keyboard.up('Control')
     await nameInput.type(name)
-    await p.keyboard.press('Enter'); await sleep(300)
+    await p.keyboard.press('Enter')
+    await p.waitForFunction((n) => (JSON.parse(localStorage.getItem('aepqe.profiles.v1') || '[]')).some(x => x.name === n), { timeout: 10000 }, name).catch(() => {})
   }
   await saveProfile(page, 'a.example', 'profile_from_first_tab')
   await saveProfile(tabF, 'b.example', 'profile_from_second_tab')
+  await page.bringToFront()
+  await page.waitForFunction(() => [...document.querySelectorAll('#direct-profile option')].some(o => o.textContent === 'profile_from_second_tab'), { timeout: 10000 }).catch(() => {})
   const profileNames = await page.evaluate(() => JSON.parse(localStorage.getItem('aepqe.profiles.v1')).map(p => p.name))
   const firstTabOptions = await page.evaluate(() => [...document.querySelectorAll('#direct-profile option')].map(o => o.textContent))
   check('profiles saved in two browser tabs are all kept, and each tab lists them',
@@ -428,7 +431,8 @@ try {
   // the theme follows a change made in another browser tab
   const darkBefore = await page.evaluate(() => document.documentElement.classList.contains('dark'))
   await tabF.evaluate((dark) => document.querySelector(`[data-theme-option="${dark ? 'light' : 'dark'}"]`)?.click(), darkBefore)
-  await sleep(800)
+  await page.bringToFront()
+  await page.waitForFunction((d) => document.documentElement.classList.contains('dark') !== d, { timeout: 10000 }, darkBefore).catch(() => {})
   const darkAfter = await page.evaluate(() => document.documentElement.classList.contains('dark'))
   await tabF.evaluate(() => document.querySelector('[data-theme-option="system"]')?.click())
   await tabF.close()
