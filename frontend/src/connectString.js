@@ -11,7 +11,8 @@ export function parseConnectString(raw) {
     let u
     try { u = new URL(s) } catch { throw new Error('Invalid postgres:// URI.') }
     const out = {}
-    if (u.hostname) out.host = decodeURIComponent(u.hostname)
+    // an IPv6 address comes as [::1]; the host field takes it without brackets
+    if (u.hostname) out.host = decodeURIComponent(u.hostname).replace(/^\[(.*)\]$/, '$1')
     if (u.port) out.port = u.port
     const db = decodeURIComponent(u.pathname.replace(/^\//, ''))
     if (db) out.dbName = db

@@ -87,3 +87,14 @@ test('CSV export neutralizes text a spreadsheet would run as a formula', () => {
   const csv = toCSV(['=label', 'n'], [['=1+1', -5], ['@x,y', '-12.5'], [null, '-1 day']])
   assert.equal(csv, "﻿'=label,n\r\n'=1+1,-5\r\n\"'@x,y\",-12.5\r\n,'-1 day\r\n")
 })
+
+test('sortRows: bigints past 2^53 and long decimals sort by their exact digits', () => {
+  // these pairs are the same double in JavaScript
+  const big = [['9007199254740993'], ['9007199254740992'], ['-9007199254740993'], ['-9007199254740992'], ['9223372036854775807'], ['9223372036854775806']]
+  assert.deepEqual(sortRows(big, 0, 'asc').map(r => r[0]),
+    ['-9007199254740993', '-9007199254740992', '9007199254740992', '9007199254740993', '9223372036854775806', '9223372036854775807'])
+  assert.deepEqual(sortRows(big, 0, 'desc').map(r => r[0]).slice(0, 2), ['9223372036854775807', '9223372036854775806'])
+  const dec = [['0.12345678901234567891'], ['0.12345678901234567890'], ['0.123456789012345678905'], ['00.1234567890123456789']]
+  assert.deepEqual(sortRows(dec, 0, 'asc').map(r => r[0]),
+    ['0.12345678901234567890', '00.1234567890123456789', '0.123456789012345678905', '0.12345678901234567891'])
+})

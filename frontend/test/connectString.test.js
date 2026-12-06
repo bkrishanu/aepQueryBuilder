@@ -36,3 +36,7 @@ test('unusable input throws a readable error', () => {
   assert.throws(() => parseConnectString('application_name=psql'), /No host/)
   assert.throws(() => parseConnectString('postgres://['), /Invalid postgres/)
 })
+
+test('a postgres:// URI with an IPv6 address fills the host without brackets', () => {
+  assert.deepEqual(parseConnectString('postgres://u@[2001:db8::5]:5432/db'), { host: '2001:db8::5', port: '5432', dbName: 'db', user: 'u' })
+})

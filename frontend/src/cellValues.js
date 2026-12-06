@@ -50,9 +50,43 @@ const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'bas
 function compareValues(a, b) {
   const an = typeof a === 'number' ? a : typeof a === 'string' && NUMERIC.test(a) ? Number(a) : NaN
   const bn = typeof b === 'number' ? b : typeof b === 'string' && NUMERIC.test(b) ? Number(b) : NaN
-  if (!Number.isNaN(an) && !Number.isNaN(bn)) return an - bn
+  if (!Number.isNaN(an) && !Number.isNaN(bn)) {
+    // past 2^53 (bigint, long numeric) different values can become the same
+    // double: then the digits themselves decide
+    if (an === bn && typeof a === 'string' && typeof b === 'string') return compareDecimalText(a, b)
+    return an - bn
+  }
   if (typeof a === 'boolean' && typeof b === 'boolean') return Number(a) - Number(b)
   return collator.compare(cellText(a), cellText(b))
+}
+
+const DECIMAL_TEXT = /^\s*([-+]?)(\d*)(?:\.(\d*))?\s*$/
+
+/**
+ * Exact comparison of two plain decimal strings ("-12.50", "9007199254740993");
+ * 0 for anything else (exponent forms), which then keeps its order.
+ */
+function compareDecimalText(a, b) {
+  const ma = DECIMAL_TEXT.exec(a)
+  const mb = DECIMAL_TEXT.exec(b)
+  if (!ma || !mb) return 0
+  const parts = (m) => {
+    const int = m[2].replace(/^0+/, '')
+    const frac = (m[3] || '').replace(/0+$/, '')
+    return { neg: m[1] === '-' && !!(int || frac), int, frac }
+  }
+  const x = parts(ma)
+  const y = parts(mb)
+  if (x.neg !== y.neg) return x.neg ? -1 : 1
+  // magnitude: more integer digits is larger, then digit by digit
+  let mag = x.int.length - y.int.length || (x.int < y.int ? -1 : x.int > y.int ? 1 : 0)
+  if (!mag) {
+    const n = Math.max(x.frac.length, y.frac.length)
+    const fx = x.frac.padEnd(n, '0')
+    const fy = y.frac.padEnd(n, '0')
+    mag = fx < fy ? -1 : fx > fy ? 1 : 0
+  }
+  return x.neg ? -mag : mag
 }
 
 /** A sorted copy of `rows` by column `col`; nulls always last. Stable. */

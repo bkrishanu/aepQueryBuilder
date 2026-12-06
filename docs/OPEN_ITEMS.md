@@ -13,7 +13,8 @@ that, deployed in `e3086b4`; items 44–46 came from a full read after `e3086b4`
 from the review after that, deployed in `d4b9ea6`; items 53–55 came from a full read after that, deployed in
 `28c8a55`; the review after that found no bugs (see "Review after `28c8a55`" below); items 56–58
 came from a browser walk-through of the live site with real credentials after `74e61e8`, deployed
-in `c056c0d` / `8abb93f`; items 59–63 came from a full read and walk-through after that.
+in `c056c0d` / `8abb93f`; items 59–63 came from a full read and walk-through after that, deployed
+in `9f45876`; items 64–65 came from reading the files that read had left out.
 
 | # | Item | Kind | Effort | Status |
 |---|------|------|--------|--------|
@@ -80,6 +81,8 @@ in `c056c0d` / `8abb93f`; items 59–63 came from a full read and walk-through a
 | 61 | Query Service sends `binary` columns as NULL; nothing said so | Docs | S | **Done** |
 | 62 | An error panel left expanded with Show more stayed expanded for the next long message | Usability | S | **Done** |
 | 63 | Query history that browser storage held in a damaged form stopped every later history save | Robustness | S | **Done** |
+| 64 | Sorting put bigints past 2^53 (and long decimals) out of order when they differed only in their last digits | Functionality | S | **Done** |
+| 65 | A postgres:// URI with an IPv6 address filled the host as `[::1]`, which Connect refused | Functionality | S | **Done** |
 
 ---
 
@@ -574,6 +577,27 @@ Tests: 94 backend (an echoed "SQLSTATE: …" before Query Service's own; a user'
 not taken for a place), 51 frontend (query history, including damaged storage — it fails on the
 code before the fix); the browser test's 57 checks pass, and the Playwright walk-through (55
 checks) and the other browser checks pass on this build against the real Query Service.
+
+### 64–65. The files the read after `8abb93f` left out
+
+That read covered the backend and the frontend files changed since the previous full read. The
+rest of the frontend was read too: the results grid and its view, cell values, sorting,
+filtering and export, the Dataset Explorer, the connect string parser, profiles, storage and
+the API client. The live site's headers (CSP, HSTS, frame and sniffing protection, no caching
+of API answers) were checked as well.
+
+- **64.** Sorting compared numeric text as JavaScript numbers, which hold 15–17 significant
+  digits. Bigints past 2^53 (Spark's `xxhash64`, large ids) and long decimals that differ only
+  in their last digits became the same number and kept their arrival order. On the live site,
+  9007199254740992 sorted above 9007199254740993. When two values come out equal as numbers,
+  their digits are now compared exactly.
+- **65.** In a `postgres://` URI an IPv6 address is written `[2001:db8::5]`; the brackets
+  went into the host field and the server refused the host name. They are now removed.
+
+Tests: 53 frontend (bigints and long decimals sorted by their digits; an IPv6 URI — both fail
+on the code before the fix), 94 backend; the browser test's 57 checks and the Playwright
+walk-through (55 checks) pass on this build against the real Query Service, and a browser check
+sorts Query Service bigints past 2^53 correctly (the live site, before the fix, does not).
 
 ---
 
