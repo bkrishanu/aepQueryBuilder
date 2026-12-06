@@ -386,6 +386,9 @@ try {
     check('CON-4 not connected: Explain is disabled', explainDisabled === true)
     await click(/^Connect$/)
     await waitPill('Connected')
+    // let the Dataset Explorer finish reloading first: a request of its own after
+    // the session ends would report it before Run does
+    await page.waitForNetworkIdle({ idleTime: 300, timeout: 10000 })
     // the session ends on the server: the next query says so and the page resets
     await page.evaluate(() => fetch('/api/session', { method: 'DELETE' }))
     await sentBy(ENTRY['Run button, Editor tab'])
