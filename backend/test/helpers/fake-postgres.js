@@ -9,7 +9,7 @@
 //   dates    → date / time / timestamp / timestamptz / interval columns (+ arrays)
 //   error    → syntax error (42601) at position 1
 //   qs_syntax → Query Service syntax error: no position field, "line 1:8" in the message
-//   no_such_table → Query Service unknown table: code 58000, the class and "line 1 pos 14" in the message
+//   no_such_table → Query Service unknown table: code 58000, the class in the message and "line 3 pos 2", which (as on the live service) is not a place in the statement sent
 //   huge_failure → a 58000 error whose message is 3,000 characters long
 //   stubborn → ignores CancelRequest and never finishes
 //   slow     → runs until a CancelRequest arrives, then 57014
@@ -76,7 +76,7 @@ function answer(sql) {
   ]])
   if (q.includes('many')) return resultSet([['n', INT4]], [[1], [2], [3], [4], [5]])
   if (q.includes('qs_syntax')) return errorResponse('42601', "ErrorCode: 42601 queryId: e2e Syntax error encountered. Reason: [line 1:8: mismatched input 'qs_syntax' expecting {<EOF>, ';'}]")
-  if (q.includes('no_such_table')) return errorResponse('58000', 'ErrorCode: 08P01 queryId: e2e Unknown error encountered. Reason: [[TABLE_OR_VIEW_NOT_FOUND] The table or view `no_such_table` cannot be found.; line 1 pos 14]')
+  if (q.includes('no_such_table')) return errorResponse('58000', 'ErrorCode: 08P01 queryId: e2e Unknown error encountered. Reason: [[TABLE_OR_VIEW_NOT_FOUND] The table or view `no_such_table` cannot be found. SQLSTATE: 42P01; line 3 pos 2]')
   if (q.includes('huge_failure')) return errorResponse('58000', `ErrorCode: 08P01 queryId: e2e Unknown error encountered. Reason: [${'ROW (1, 2), '.repeat(250)}END_OF_MESSAGE]`)
   if (q.includes('error')) return errorResponse('42601', 'syntax error at or near "selec"', 1)
   return resultSet([['x', INT4]], [[1]])

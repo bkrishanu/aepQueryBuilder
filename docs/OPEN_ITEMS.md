@@ -508,12 +508,17 @@ tabs across a reload, Cancel, the Dataset Explorer, themes and a phone-width lay
 worked except error reporting:
 
 - **56.** The app locates a SQL error from the standard PostgreSQL `position` field, which Query
-  Service never sends: it writes the place in the message instead, as `line 2:3` (column from 1)
-  for syntax errors or `line 1 pos 7` (column from 0) for unknown names. So a failed statement
-  never showed its line and column, **Show in editor** never appeared and nothing was marked in
-  the editor. The fake PostgreSQL server used by the tests sends `position`, so the tests passed.
-  The backend now reads the place from the message when the field is missing and turns it into
-  a position in the statement; a place outside the statement is ignored.
+  Service never sends: for a syntax error it writes the place in the message instead, as
+  `line 2:3` (column from 1). So a failed statement never showed its line and column, **Show in
+  editor** never appeared and nothing was marked in the editor. The fake PostgreSQL server used
+  by the tests sends `position`, so the tests passed. The backend now reads `line L:C` from the
+  message when the field is missing and turns it into a position in the statement; a place
+  outside the statement is ignored. Unknown tables, columns and functions say `line 3 pos 2`
+  instead, but checked live that counts within a query Query Service has reformatted, not the
+  text sent: a missing table is at `line 3 pos 2` whatever the layout, and an unknown column in a
+  three-line statement at `line 7 pos 7`. That form is not used, so these errors show their
+  SQLSTATE and message without a place. (A first version, `c056c0d`, read it too; the live check
+  after deploying caught it.)
 - **57.** Query Service reports an unknown table or column with the generic code 58000 and
   writes the real one in the message (`SQLSTATE: 42703`, or an error class such as
   `[TABLE_OR_VIEW_NOT_FOUND]`). The result showed "SQLSTATE 58000" and the request log counted a
@@ -526,10 +531,10 @@ worked except error reporting:
   shortened text.
 
 Tests: 92 backend (the message shapes Query Service returned live: syntax errors on the first
-and a later line, unknown column and table, a place outside the statement, a server failure that
-stays 500, the standard fields taking precedence), 48 frontend; the browser test (57 checks)
-adds a Query Service syntax error located and marked in the editor, an unknown table shown as
-42P01 at its column, and a long message cut short with Show more.
+and a later line, unknown column and table, a place outside the statement, `line L pos P` not
+used, a server failure that stays 500, the standard fields taking precedence), 48 frontend; the
+browser test (57 checks) adds a Query Service syntax error located and marked in the editor, an
+unknown table shown as 42P01 with no place, and a long message cut short with Show more.
 
 ---
 

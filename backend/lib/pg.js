@@ -188,8 +188,11 @@ const USER_ERROR_CLASSES = new Set(['0A', '21', '22', '23', '26', '2B', '2F', '3
 // Query Service often leaves the standard fields out and says it in the message:
 // a generic code (58000, XX000, 08P01) with the real one written out
 // ("SQLSTATE: 42703", or an error class such as [TABLE_OR_VIEW_NOT_FOUND]),
-// and no position field but "line 2:3" (column from 1) or "line 1 pos 7"
-// (column from 0), counted within the statement as sent.
+// and, for a syntax error, no position field but "line 2:3" (column from 1)
+// within the statement as sent. Errors found after parsing (unknown table,
+// column or function) say "line 3 pos 2" instead, but that counts within a
+// query Query Service has reformatted, not the text sent (a missing table is
+// at "line 3 pos 2" whatever the layout), so it is not used.
 const GENERIC_CODES = new Set(['58000', 'XX000', '08P01'])
 const ERROR_CLASS_CODES = {
   TABLE_OR_VIEW_NOT_FOUND: '42P01',
@@ -211,15 +214,9 @@ function codeFromMessage(message) {
 
 /** 1-based character position in `statement` that a Query Service message points at, or undefined. */
 function positionFromMessage(message, statement) {
-  let line, col // col: 1-based
-  const colon = /\bline (\d+):(\d+)\b/.exec(message)
-  if (colon) {
-    line = +colon[1]; col = +colon[2]
-  } else {
-    const pos = [...message.matchAll(/\bline (\d+) pos (\d+)\b/g)].pop()
-    if (!pos) return undefined
-    line = +pos[1]; col = +pos[2] + 1
-  }
+  const at = /\bline (\d+):(\d+)\b/.exec(message)
+  if (!at) return undefined
+  const line = +at[1], col = +at[2] // col: 1-based
   const lines = statement.split('\n')
   if (line < 1 || line > lines.length || col < 1 || col > lines[line - 1].length + 1) return undefined
   let offset = 0
