@@ -15,7 +15,8 @@ from the review after that, deployed in `d4b9ea6`; items 53–55 came from a ful
 came from a browser walk-through of the live site with real credentials after `74e61e8`, deployed
 in `c056c0d` / `8abb93f`; items 59–63 came from a full read and walk-through after that, deployed
 in `9f45876`; items 64–65 came from reading the files that read had left out, deployed in
-`953fd15`; item 66 came from the full read after that.
+`953fd15`; item 66 came from the full read after that, deployed in `bc988c5`; item 67 came from the
+review after that.
 
 | # | Item | Kind | Effort | Status |
 |---|------|------|--------|--------|
@@ -85,6 +86,7 @@ in `9f45876`; items 64–65 came from reading the files that read had left out, 
 | 64 | Sorting put bigints past 2^53 (and long decimals) out of order when they differed only in their last digits | Functionality | S | **Done** |
 | 65 | A postgres:// URI with an IPv6 address filled the host as `[::1]`, which Connect refused | Functionality | S | **Done** |
 | 66 | Run, Ctrl+Enter or Explain with the Results tab showing ran every statement in the editor, not the one under the cursor | Functionality | S | **Done** |
+| 67 | Re-uploading the same org's config while connected disconnected the tab and cancelled its running queries without saying so | Functionality | S | **Done** |
 
 ---
 
@@ -620,6 +622,27 @@ the editor, and that Ctrl+Z undoes a Format done from the Results tab. Both fail
 before the fix. The browser test's 59 checks, the Playwright walk-through (55 checks) and the
 same two checks against the real Query Service pass on this build; 53 frontend and 94 backend
 tests pass, lint is clean and `npm audit` finds nothing in either app.
+
+### 67. Review after `bc988c5`
+
+The connection forms, saved profiles, query history, dialogs, the results grid and the Dataset
+Explorer were read again, along with what the change for item 66 touches.
+
+- **67.** **Re-upload Config** while connected reset the AEP state even when the config was
+  for the same organization. The tab disconnected, the sandbox list and the selected sandbox
+  were cleared, and running queries were cancelled, with nothing in the console about the
+  disconnect or the cancelled queries. Only **Renew session** in the expiry warning kept the
+  connection, although both upload the same file. The code meant the reset for another
+  organization's config (item 30). A config for the organization already signed in now keeps the
+  sandbox list, the connection and running queries, whichever button uploads it, and the
+  console says the session was renewed. A config for another organization still disconnects,
+  and the console now says so and that running queries were cancelled.
+
+Tests: the browser test checks that a same-org re-upload keeps the connection, the sandbox and
+a running query (this fails on the code before the fix), and that another org's config
+disconnects with a message; 62 checks pass. Against the real services, a same-org re-upload
+keeps the connection and a query then runs without connecting again; the Playwright
+walk-through (55 checks) and the item 66 checks pass on this build.
 
 ---
 

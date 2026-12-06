@@ -164,9 +164,9 @@ Any other keys (e.g. `TECHNICAL_ACCOUNT_ID`) are ignored. The credential needs a
 1. **Upload Config JSON** — the backend verifies the credentials with Adobe IMS. On success the card shows **Secured in session** and **Organization** is filled in. Invalid credentials are rejected immediately with Adobe's error message.
 2. **Load Sandboxes** — lists all of the org's sandboxes (every page of Adobe's list) and fills in **Tenant**.
 3. **Select a sandbox → Connect** — the header pill turns green and the Dataset Explorer starts loading.
-4. **Disconnect** ends the connection. **Forget** (next to *Secured in session*, available when disconnected) deletes the stored credentials. **Re-upload Config** replaces them.
+4. **Disconnect** ends the connection. **Forget** (next to *Secured in session*, available when disconnected) deletes the stored credentials. **Re-upload Config** replaces them: a config for the same org keeps the sandbox list and the connection (it renews the session); one for another org disconnects.
 
-The credential session lasts **1 hour** and survives page refreshes. The header shows a live countdown (amber in the last 10 minutes, red in the last 2). Ten minutes before the end a warning appears once per session; **Renew session** re-uploads the config — with a config for the same org the sandbox and connection are kept. When the countdown reaches zero the app checks with the server: if the session was renewed in another browser tab, the countdown follows it; otherwise the app resets the AEP state straight away (rather than letting the next query fail) and asks you to upload the config again.
+The credential session lasts **1 hour** and survives page refreshes. The header shows a live countdown (amber in the last 10 minutes, red in the last 2). Ten minutes before the end a warning appears once per session; **Renew session** re-uploads the config — with a config for the same org the sandbox, connection and running queries are kept. When the countdown reaches zero the app checks with the server: if the session was renewed in another browser tab, the countdown follows it; otherwise the app resets the AEP state straight away (rather than letting the next query fail) and asks you to upload the config again.
 
 ### Mode 2 — Direct Connection
 

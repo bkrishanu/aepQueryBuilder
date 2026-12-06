@@ -256,6 +256,24 @@ try {
     pickedUp && !/Could not load sandboxes/.test(await text()), `org field: ${await orgField()}`)
   check('AEP: signing in again after that reconnects', await reconnectAep())
 
+  // ── Re-upload Config: the same org keeps the connection and a running query; another org ends them ──
+  await typeSql(page, 'select slow')
+  await page.keyboard.down('Control'); await page.keyboard.press('Enter'); await page.keyboard.up('Control')
+  const slowRunning = await page.waitForSelector('button[aria-label="Cancel query"]', { timeout: 10000 }).then(() => true, () => false)
+  await (await page.$('input[type=file]')).uploadFile(configPath)
+  const sameOrgRenewed = await waitText(/Session renewed/)
+  check('AEP: re-uploading the same org\'s config keeps the connection, the sandbox and the running query',
+    slowRunning && sameOrgRenewed && (await pill()) === 'Connected' && await page.evaluate(() => document.querySelector('select')?.value) === 'dev' && !!(await page.$('button[aria-label="Cancel query"]')),
+    `running ${slowRunning}, renewed ${sameOrgRenewed}, pill ${await pill()}`)
+  await page.click('button[aria-label="Cancel query"]')
+  await waitText(/Query cancelled|cancelled on the server/i)
+  const otherOrgConfig = path.join(path.dirname(configPath), 'other-org.json')
+  fs.writeFileSync(otherOrgConfig, JSON.stringify({ API_KEY: 'e2e-client-id', CLIENT_SECRET: 'e2e-client-secret', SCOPES: 'openid', IMS_ORG: 'Other@AdobeOrg' }))
+  await (await page.$('input[type=file]')).uploadFile(otherOrgConfig)
+  check('AEP: re-uploading another org\'s config disconnects, and says so',
+    await waitText(/the new config is for another organization/) && await waitPill('Not connected', 5000) && await orgField() === 'Other@AdobeOrg')
+  check('AEP: signing in with the first config again reconnects', await reconnectAep())
+
   // ── Forget ends the AEP session, copies included ──
   const sessionCookie = (await page.cookies(`${SITE}/api`)).find(c => c.name === 'aep_session')
   await clickButton('Disconnect')

@@ -125,7 +125,6 @@ export default function App() {
   const [historyAnchor, setHistoryAnchor] = useState(null) // History button while the panel is open
   const [historyCache, setHistoryCache]   = useState({ target: null, list: [] }) // stored history of one target
   const [sessionWarning, setSessionWarning] = useState(false)
-  const renewingRef                       = useRef(false)   // next config upload renews the session
   // The Direct Disconnect request (clears the aep_direct cookie) still in flight.
   // A new Connect waits for it: otherwise its answer could arrive after the new
   // connection's and clear the cookie that connection just set.
@@ -185,12 +184,11 @@ export default function App() {
   // The file is parsed only to validate it and is posted straight to the backend,
   // which verifies it with Adobe IMS and seals it into an HttpOnly cookie. Nothing
   // from it is kept in browser storage or React state except IMS_ORG.
-  // A renewal (Renew session in the expiry warning) with a config for the same
-  // org keeps the sandbox list and connection; only the session is replaced.
+  // A config for the org already signed in (Renew session in the expiry warning,
+  // or Re-upload Config) keeps the sandbox list and connection, and queries keep
+  // running; only the session is replaced. Another org's config ends them.
   const handleFileUpload = (e) => {
     const file = e.target.files?.[0]
-    const renewing = renewingRef.current
-    renewingRef.current = false
     if (!file) return
     // reset input so same file can be re-uploaded
     e.target.value = ''
@@ -207,10 +205,13 @@ export default function App() {
       addLog('info', `Verifying config ${file.name} with Adobe IMS…`)
       try {
         const res = await api.post('/session', parsed)
-        const keep = renewing && session && res.data.IMS_ORG === session.IMS_ORG
+        const keep = !!session && res.data.IMS_ORG === session.IMS_ORG
         if (!keep) {
           // another org's credentials: the connection and its running queries end here
-          if (connMode === 'aep' && connStatus === 'connected') cancelAllQueries()
+          if (connMode === 'aep' && connStatus === 'connected') {
+            cancelAllQueries()
+            addLog('info', `Disconnected from sandbox "${selectedSandbox}" — the new config is for another organization; running queries were cancelled.`)
+          }
           resetAepState()
         }
         setSession(res.data)
@@ -570,10 +571,7 @@ export default function App() {
   const sessionLapsed = () => connMode === 'aep' && !!session && session.expiresAt <= Date.now()
 
   // Renew from the expiry warning: re-upload the config (see handleFileUpload)
-  const handleRenewSession = () => {
-    renewingRef.current = true
-    fileInputRef.current?.click()
-  }
+  const handleRenewSession = () => fileInputRef.current?.click()
 
   // ── execute query (delegates to active pane ref) ─────────────────────────
   // endpoint + payload for the current connection
@@ -757,7 +755,7 @@ export default function App() {
           {connMode === 'aep' && (
             <AepConnectionForm
               {...{ session, uploading, handleForgetConfig, connStatus, org, tenant, handleLoadSandboxes, loadingSandboxes, sandboxNotice, sandboxes, selectedSandbox, handleConnect, handleDisconnect, connecting }}
-              onUpload={() => { renewingRef.current = false; fileInputRef.current?.click() }}
+              onUpload={() => fileInputRef.current?.click()}
               onDismissNotice={() => setSandboxNotice(null)}
               onSandboxChange={handleSandboxChange}
             />
