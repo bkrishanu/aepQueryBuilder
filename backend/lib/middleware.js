@@ -53,7 +53,10 @@ function apiHeaders(req, res, next) {
 // ─── rate limits ─────────────────────────────────────────────────────────────
 // Routes that check credentials are limited per IP, so they can't be used to
 // try stolen API keys or guess database passwords at speed. Each route gets its
-// own counter (20 attempts per 15 minutes per IP). Counters live in memory —
+// own counter (20 attempts per 15 minutes per IP). Only refused attempts count
+// (any answer of 400 or above): a sign-in that succeeds is taken off again, so
+// an office behind one address, or someone reconnecting often, is never locked
+// out by sign-ins that worked. Counters live in memory —
 // per process locally, per warm function instance on Vercel — unless a shared
 // Redis store is configured (see rateLimitStore.js), which makes the limit hold
 // across every instance. If that store can't be reached the request is let
@@ -65,6 +68,7 @@ const credentialCheckLimit = (name) => rateLimit({
   legacyHeaders: false,
   store: sharedStore(name),
   passOnStoreError: true,
+  skipSuccessfulRequests: true,
   handler: (req, res, next, options) => res.status(options.statusCode).json({
     error: 'Too many attempts from this address — wait a few minutes and try again.',
     code: 'RATE_LIMITED',

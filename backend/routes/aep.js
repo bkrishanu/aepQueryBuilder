@@ -8,6 +8,10 @@ const { clientAbortSignal, statementsFromBody, executeQueryRequest } = require('
 
 const router = express.Router()
 
+// Adobe's sandbox list comes in pages of at most 200.
+const SANDBOX_PAGE_SIZE = 200
+const SANDBOX_MAX_PAGES = 50 // hard stop against runaway paging
+
 /**
  * POST /api/sandboxes
  * Body: {} — credentials come from the session cookie
@@ -20,22 +24,32 @@ router.post('/api/sandboxes', requireSession, async (req, res) => {
   try {
     const token = await getAccessToken({ API_KEY, CLIENT_SECRET, SCOPES })
 
-    // List all sandboxes (x-sandbox-name header uses prod as default)
-    let sbRes
+    // List all sandboxes (x-sandbox-name header uses prod as default). Adobe
+    // returns them a page at a time (SANDBOX_PAGE_SIZE at most), so pages are
+    // read until one comes back short.
+    const sandboxes = []
     try {
-      sbRes = await axios.get(
-        'https://platform.adobe.io/data/foundation/sandbox-management/sandboxes',
-        {
-          headers: {
-            Accept: 'application/json',
-            Authorization: `Bearer ${token}`,
-            'x-api-key': API_KEY,
-            'x-gw-ims-org-id': IMS_ORG,
-            'x-sandbox-name': 'prod',
-          },
-          timeout: ADOBE_TIMEOUT_MS,
+      for (let page = 0; page < SANDBOX_MAX_PAGES; page++) {
+        const sbRes = await axios.get(
+          'https://platform.adobe.io/data/foundation/sandbox-management/sandboxes',
+          {
+            headers: {
+              Accept: 'application/json',
+              Authorization: `Bearer ${token}`,
+              'x-api-key': API_KEY,
+              'x-gw-ims-org-id': IMS_ORG,
+              'x-sandbox-name': 'prod',
+            },
+            params: { limit: SANDBOX_PAGE_SIZE, offset: page * SANDBOX_PAGE_SIZE },
+            timeout: ADOBE_TIMEOUT_MS,
+          }
+        )
+        const list = Array.isArray(sbRes.data?.sandboxes) ? sbRes.data.sandboxes : []
+        for (const s of list) {
+          if (!sandboxes.some(x => x.name === s.name)) sandboxes.push({ name: s.name, title: s.title })
         }
-      )
+        if (list.length < SANDBOX_PAGE_SIZE || !sbRes.data?._links?.next) break
+      }
     } catch (err) {
       const status = err.response?.status
       if (status === 401 || status === 403) {
@@ -49,11 +63,6 @@ router.post('/api/sandboxes', requireSession, async (req, res) => {
       }
       throw err
     }
-
-    const sandboxes = (sbRes.data.sandboxes || []).map(s => ({
-      name: s.name,
-      title: s.title,
-    }))
 
     // Get tenant from connection params (using prod sandbox)
     let tenant = ''

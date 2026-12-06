@@ -23,6 +23,8 @@ const sameProfile = (a, b) => a.name === b.name && PROFILE_FIELDS.every(f => a[f
  * after an edit) to `saved` (the list in storage now, which another browser tab
  * may have changed): profiles added, edited or deleted on this page are added,
  * replaced or removed; everything else in `saved` stays. Sorted by name.
+ * Names stay unique: a profile added or renamed here whose name another browser
+ * tab has meanwhile given to another profile gets " (2)", " (3)", … added.
  */
 export function mergeProfileChanges(saved, before, after) {
   const was = new Map(before.map(p => [p.id, p]))
@@ -30,5 +32,18 @@ export function mergeProfileChanges(saved, before, after) {
   const out = saved.filter(p => !(was.has(p.id) && !now.has(p.id))) // deleted here
     .map(p => (now.has(p.id) && was.has(p.id) && !sameProfile(was.get(p.id), now.get(p.id)) ? now.get(p.id) : p)) // edited here
   for (const p of after) if (!out.some(q => q.id === p.id) && (!was.has(p.id) || !sameProfile(was.get(p.id), p))) out.push(p) // added here
-  return out.sort((a, b) => a.name.localeCompare(b.name))
+  const changed = new Set(after.filter(p => !was.has(p.id) || was.get(p.id).name !== p.name).map(p => p.id))
+  return out
+    .map(p => (changed.has(p.id) ? { ...p, name: uniqueName(p.name, out.filter(q => q.id !== p.id && !changed.has(q.id))) } : p))
+    .sort((a, b) => a.name.localeCompare(b.name))
+}
+
+/** `name`, or "name (2)", "name (3)", … — the first that no profile in `others` has (case ignored). */
+function uniqueName(name, others) {
+  const taken = new Set(others.map(p => p.name.toLowerCase()))
+  if (!taken.has(name.toLowerCase())) return name
+  for (let n = 2; ; n++) {
+    const candidate = `${name} (${n})`
+    if (!taken.has(candidate.toLowerCase())) return candidate
+  }
 }

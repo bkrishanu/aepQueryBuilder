@@ -54,6 +54,8 @@ before(async () => {
   await new Promise(r => redis.listen(0, '127.0.0.1', r))
   const url = `http://127.0.0.1:${redis.address().port}`
   mockModule('pg', { Client: class { on() {} async connect() {} async end() {} }, Query: class {} })
+  // Adobe IMS accepts any credentials here, so a sign-in succeeds
+  mockModule('axios', { post: async () => ({ data: { access_token: 'fake-token' } }), get: async () => { throw new Error('unexpected GET') } })
   api = await startBackend(4124, {
     RATE_LIMIT_REDIS_URL: url,
     RATE_LIMIT_REDIS_TOKEN: TOKEN,
@@ -89,6 +91,17 @@ test('attempts counted by another instance count here too', async () => {
   const r = await attempt()
   assert.equal(r.status, 429, r.text)
   assert.equal(r.data.code, 'RATE_LIMITED')
+})
+
+test('a sign-in that succeeds is taken off the shared counter again', async () => {
+  commands.length = 0
+  const r = await api.request('POST', '/session', { API_KEY: 'k', CLIENT_SECRET: 's', SCOPES: 'openid', IMS_ORG: 'ORG@AdobeOrg' })
+  assert.equal(r.status, 200, r.text)
+  // taken off once the answer has been sent
+  for (let i = 0; i < 40 && !commands.includes('DECR'); i++) await new Promise(res => setTimeout(res, 25))
+  assert.ok(commands.includes('INCR') && commands.includes('DECR'), commands.join(' '))
+  const key = [...data.keys()].find(k => k.startsWith('aepqb:rl:session:'))
+  assert.equal(live(key).value, 0)
 })
 
 test('each route has its own counter', async () => {

@@ -8,7 +8,7 @@ No open bugs or security issues; one accepted trade-off is left. Items 1–11 we
 in `144d5cc` / `6ae9e81`; items 19–20 in `87ea638`; items 21–23 in `bf934f5`; item 24 in `2feb877`; items 25–32 came
 from a full read of the whole codebase after that, deployed in `debd4e6`; items 33–40 came from a
 second full read after `debd4e6`, deployed in `9e024fd`; items 41–43 came from the review after
-that and are fixed.
+that, deployed in `e3086b4`; items 44–46 came from a full read after `e3086b4` and are fixed.
 
 | # | Item | Kind | Effort | Status |
 |---|------|------|--------|--------|
@@ -55,6 +55,9 @@ that and are fixed.
 | 41 | Saved Direct profiles were lost with the app open in two browser tabs | Data loss | S | **Done** |
 | 42 | The History panel didn't show queries run in another browser tab | Functionality | S | **Done** |
 | 43 | A theme change in one browser tab didn't reach the others | Cosmetic | S | **Done** |
+| 44 | The sign-in rate limit counted sign-ins that succeeded | Functionality | S | **Done** |
+| 45 | Load Sandboxes read only the first page (200) of the sandbox list | Functionality | S | **Done** |
+| 46 | Two browser tabs could save profiles under the same name | Data | S | **Done** |
 
 ---
 
@@ -373,6 +376,31 @@ the same site changed `localStorage`.
 Tests: 77 backend, 43 frontend (profile changes merged onto the saved list); the browser test
 (48 checks) adds profiles saved in two browser tabs, history from another browser tab, and the
 theme following another browser tab.
+
+### 44–46. Full read after `e3086b4`
+
+Every backend and frontend source file was read again, with `vercel.json`, the Vite config and
+`index.html`. `npm audit` reports 0 vulnerabilities in both apps, and the live site sends
+HSTS, the Content-Security-Policy and `X-Frame-Options` on the page and `no-store` on the API.
+
+- **44.** `POST /api/session` and `POST /api/connect/direct` allowed 20 attempts per 15
+  minutes per address, and a sign-in that succeeded counted as one. Many offices share one
+  public address, so 20 ordinary sign-ins there locked everyone out for up to 15 minutes, and
+  so could one person reconnecting often. The limit is there to stop credentials being
+  guessed, so only refused attempts (an answer of 400 or above) now count; a success is taken
+  off the counter again, in the shared Redis store too.
+- **45.** Adobe's sandbox list comes in pages of at most 200 (checked against the live API, which
+  links to the next page). Load Sandboxes read only the first, so an org with more than 200
+  sandboxes would have missed the rest without notice. Pages are now read until one comes
+  back short.
+- **46.** The "name already taken" check only sees the profiles this tab shows. With item 41's
+  merge, a profile saved in another browser tab under the same name was kept beside it, so
+  the list showed two identical names. A profile added or renamed here whose name was taken
+  meanwhile is now saved as "name (2)", and the console says so.
+
+Tests: 80 backend (refused attempts only; a success taken off the shared counter; sandbox list
+across three pages), 45 frontend (name clashes in the profile merge); the browser test's 48
+checks pass.
 
 ---
 

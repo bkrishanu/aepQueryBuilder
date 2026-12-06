@@ -613,6 +613,11 @@ export default function App() {
   // another browser tab saved meanwhile are kept.
   const setProfiles = (list) => {
     const merged = mergeProfileChanges(loadProfiles(), profiles, list)
+    // another browser tab took the name meanwhile: say what it is saved as
+    for (const p of list) {
+      const m = merged.find(x => x.id === p.id)
+      if (m && m.name !== p.name) addLog('warn', `Another browser tab already saved a profile named "${p.name}" — this one is saved as "${m.name}".`)
+    }
     setProfilesState(merged)
     if (!saveProfiles(merged)) addLog('warn', 'Could not save profiles — browser storage is unavailable or full.')
   }

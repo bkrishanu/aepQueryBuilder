@@ -36,3 +36,21 @@ test('a profile deleted in another browser tab stays deleted unless edited here'
   const edited = [p('1', 'one'), { ...p('2', 'two'), user: 'other' }]
   assert.deepEqual(names(mergeProfileChanges(saved, before, edited)), ['one', 'two'])
 })
+
+test('a name another browser tab took meanwhile gets a number added', () => {
+  const before = [p('1', 'one')]
+  const saved = [p('1', 'one'), p('3', 'Shared')] // "Shared" saved in another tab
+  const out = mergeProfileChanges(saved, before, [...before, p('2', 'shared')])
+  assert.deepEqual(names(out), ['one', 'Shared', 'shared (2)'])
+  // renaming here to a name taken elsewhere, with (2) taken too
+  const saved2 = [p('1', 'one'), p('3', 'x'), p('4', 'x (2)')]
+  const renamed = mergeProfileChanges(saved2, before, [p('1', 'x')])
+  assert.equal(renamed.find(q => q.id === '1').name, 'x (3)')
+})
+
+test('profiles not added or renamed here keep their names', () => {
+  const before = [p('1', 'one'), p('2', 'two')]
+  const saved = [p('1', 'one'), p('2', 'two')]
+  const out = mergeProfileChanges(saved, before, [p('1', 'one'), { ...p('2', 'two'), host: 'new.example' }])
+  assert.deepEqual(names(out), ['one', 'two'])
+})

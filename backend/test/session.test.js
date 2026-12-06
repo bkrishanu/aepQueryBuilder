@@ -34,7 +34,7 @@ const fakeAxios = {
   },
   get(url, opts) {
     calls.push({ method: 'GET', url, headers: opts?.headers, timeout: opts?.timeout })
-    if (url.endsWith('/sandbox-management/sandboxes')) return routes.sandboxes()
+    if (url.endsWith('/sandbox-management/sandboxes')) return routes.sandboxes(opts)
     if (url.includes('/sandbox-management/sandboxes/')) return routes.sandbox(url)
     if (url.endsWith('/query/connection_parameters')) return routes.connectionParameters()
     return Promise.reject(new Error(`unexpected GET ${url}`))
@@ -50,7 +50,7 @@ before(async () => {
 })
 beforeEach(() => { routes = defaultRoutes(); calls.length = 0 })
 
-// sign in only when needed: POST /session is rate limited (20 per 15 minutes)
+// sign in only when needed (POST /session is rate limited, though only refused attempts count)
 async function ensureSession() {
   if ((await api.request('GET', '/session')).status !== 200) await signIn()
 }
@@ -116,6 +116,28 @@ test('client-sent credentials are replaced by the session ones', async () => {
   const list = calls.find(c => c.url.endsWith('/sandboxes'))
   assert.equal(list.headers['x-api-key'], CONFIG.API_KEY)
   assert.equal(list.headers['x-gw-ims-org-id'], CONFIG.IMS_ORG)
+})
+
+test('Load Sandboxes reads every page of the list', async () => {
+  await ensureSession()
+  const all = Array.from({ length: 450 }, (_, i) => ({ name: `sb${i}`, title: `Sandbox ${i}` }))
+  const pages = []
+  routes.sandboxes = (opts) => {
+    const { limit, offset } = opts.params
+    pages.push(offset)
+    const sandboxes = all.slice(offset, offset + limit)
+    return Promise.resolve({ data: { sandboxes, _links: offset + limit < all.length ? { next: { href: 'next' } } : {} } })
+  }
+  const r = await api.request('POST', '/sandboxes', {})
+  assert.equal(r.status, 200, r.text)
+  assert.equal(r.data.sandboxes.length, 450)
+  assert.equal(r.data.sandboxes[449].name, 'sb449')
+  assert.deepEqual(pages, [0, 200, 400])
+})
+
+test('sign-ins that succeed do not count towards the rate limit', async () => {
+  // 20 refused attempts are allowed per window; 25 good sign-ins must all go through
+  for (let i = 0; i < 25; i++) await signIn()
 })
 
 test('a credential without sandbox permission gets SANDBOX_PERMISSION', async () => {

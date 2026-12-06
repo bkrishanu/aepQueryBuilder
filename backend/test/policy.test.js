@@ -14,10 +14,12 @@ class FakeClient {
 }
 
 let api
+// refused attempts so far: only those count towards the rate limit
 let connectAttempts = 0
-const connectDirect = (host, port = '5432') => {
-  connectAttempts++
-  return api.request('POST', '/connect/direct', { host, port, dbName: 'db', user: 'u', password: 'p' })
+const connectDirect = async (host, port = '5432') => {
+  const r = await api.request('POST', '/connect/direct', { host, port, dbName: 'db', user: 'u', password: 'p' })
+  if (r.status >= 400) connectAttempts++
+  return r
 }
 
 before(async () => {
@@ -131,7 +133,7 @@ test('an unknown API path gets a JSON 404', async () => {
   assert.equal((await jsonError(res)).code, 'NOT_FOUND')
 })
 
-test('connect/direct is rate limited at 20 attempts per window', async () => {
+test('connect/direct is rate limited at 20 refused attempts per window; connects that succeed do not count', async () => {
   let r
   while (connectAttempts < 20) {
     r = await connectDirect('not-allowed.example.org')
