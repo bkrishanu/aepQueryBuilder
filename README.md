@@ -164,6 +164,8 @@ Any other keys (e.g. `TECHNICAL_ACCOUNT_ID`) are ignored. The credential needs a
 1. **Upload Config JSON** — the backend verifies the credentials with Adobe IMS. On success the card shows **Secured in session** and **Organization** is filled in. Invalid credentials are rejected immediately with Adobe's error message.
 2. **Load Sandboxes** — lists all of the org's sandboxes (every page of Adobe's list) and fills in **Tenant**.
 3. **Select a sandbox → Connect** — the header pill turns green and the Dataset Explorer starts loading.
+
+   **Credential that can't list sandboxes.** If Load Sandboxes is refused (*This API credential is not allowed to list sandboxes*: the product profile lacks *Sandbox Administration › View Sandboxes*), the error stays and the picker becomes a **Sandbox name** field: type the sandbox's technical name (for example `prod` or `dev-2`, not its title) and press **Enter** or **Connect**. Upper case is lower-cased; only lowercase letters, digits and hyphens are accepted. Querying and the Dataset Explorer then work as usual, and **Tenant** is filled from the Query Service host. A reload reconnects to the typed sandbox, and names that connected are suggested next time (kept per organization in `localStorage`, names only). **Pick from list** tries loading the list again. Load Sandboxes always runs first, so once the permission is granted the picker comes back by itself.
 4. **Disconnect** ends the connection. **Forget** (next to *Secured in session*, available when disconnected) deletes the stored credentials. **Re-upload Config** replaces them: a config for the same org keeps the sandbox list and the connection (it renews the session); one for another org disconnects.
 
 The credential session lasts **1 hour** and survives page refreshes. The header shows a live countdown (amber in the last 10 minutes, red in the last 2). Ten minutes before the end a warning appears once per session; **Renew session** re-uploads the config — with a config for the same org the sandbox, connection and running queries are kept. When the countdown reaches zero the app checks with the server: if the session was renewed in another browser tab, the countdown follows it; otherwise the app resets the AEP state straight away (rather than letting the next query fail) and asks you to upload the config again.
@@ -397,7 +399,7 @@ A terminal-style panel at the bottom records every action with a millisecond tim
 | TLS | Connections to Query Service verify its certificate; other hosts only with `PG_TLS_VERIFY=all`. |
 | Expiry and tampering | Sessions expire after 1 hour (checked inside the encrypted payload as well as by the cookie). Modified, expired or malformed cookies are rejected like a missing one, so **Forget** and signing in can always replace them. |
 | Ending a session | Each session cookie carries a random session id. **Forget**, Direct **Disconnect** and signing in again clear the cookie *and* list its id as ended until it would have expired, so a copy of the cookie taken elsewhere stops working too. With the shared Redis store (`RATE_LIMIT_REDIS_URL` / `_TOKEN`) the list holds across every server instance; without it, each instance keeps its own. If the store can't be reached, sessions are let through and the error is logged. |
-| Browser storage | `localStorage` holds only non-sensitive state: the theme, query tabs (names + SQL), query history (SQL text, time, duration, row count, status) and Direct Connection profiles (host, port, database, user). Never query results, passwords, session data or tokens. If the browser blocks site storage, the app still works without these. An unexpected error shows a "Something went wrong" message with **Reload** instead of a blank page. |
+| Browser storage | `localStorage` holds only non-sensitive state: the theme, query tabs (names + SQL), query history (SQL text, time, duration, row count, status), Direct Connection profiles (host, port, database, user) and sandbox names typed by hand (per organization). Never query results, passwords, session data or tokens. If the browser blocks site storage, the app still works without these. An unexpected error shows a "Something went wrong" message with **Reload** instead of a blank page. |
 | Server state | No credentials or session data — the cookies carry them, which suits serverless hosting. The server keeps only the ids of sessions that were ended early, and the rate-limit counters. Rotating `SESSION_SECRET` signs everyone out. |
 | Access tokens | Never stored. A fresh IMS token is requested per backend call and lives only in memory for that request. |
 | Direct-mode password | In the form while you type it, then only in the encrypted `aep_direct` cookie (8 hours, ended on **Disconnect**); never in browser storage. |
@@ -466,7 +468,7 @@ Without a valid cookie these return `401 { "code": "SESSION_REQUIRED" }`. Where 
 | Method | Endpoint | Body | Result |
 |--------|----------|------|--------|
 | `POST` | `/api/sandboxes` | — | `{ sandboxes: [{ name, title }], tenant }` |
-| `POST` | `/api/connect` | `SANDBOX_NAME` | Verifies Postgres connectivity; `{ host, port, dbName, username }` |
+| `POST` | `/api/connect` | `SANDBOX_NAME` (lowercase letters, digits and hyphens, else `400`) | Verifies Postgres connectivity; `{ host, port, dbName, username, tenant }`. A sandbox that doesn't exist gets `404 SANDBOX_NOT_FOUND`. If Sandbox Management refuses the sandbox details (`401` / `403`: no View Sandboxes permission), Connect goes on — Query Service checks the sandbox too |
 | `POST` | `/api/query` | `SANDBOX_NAME`, `queries` (array) or `query` | NDJSON stream — see [Query results](#query-results) |
 | `POST` | `/api/datasets` | `SANDBOX_NAME`, `knownMergePolicyIds?` | NDJSON stream of `page`, `mergePolicies`, `done` / `error` messages |
 | `POST` | `/api/schema` | `SANDBOX_NAME`, `schemaId` | `{ schemaId, title, fields: [{ name, type, itemType?, arrayDims?, children? }] }` |
@@ -546,6 +548,7 @@ aepQueryBuilder/
 │   │   ├── QueryPane.jsx        Editor + results for one query tab, cell viewer, Explain dialog
 │   │   ├── ResultGrid.jsx       Results table, filter popover, column picker, filter chips
 │   │   ├── resultView.js        Sort / filter / column state of one result set
+│   │   ├── sandboxNames.js      Sandbox names typed by hand: the name rule and recently used names
 │   │   ├── cellValues.js        Cell formatting, sorting, filtering, CSV / JSON / TSV export
 │   │   ├── JsonTree.jsx         Collapsible JSON / XDM tree for the cell viewer
 │   │   ├── Overlay.jsx          Modal and anchored popover primitives
@@ -612,6 +615,8 @@ aepQueryBuilder/
 | *Server misconfigured: SESSION_SECRET … must be set* | Add `SESSION_SECRET` in Vercel and redeploy (see [Deploying](#deploying-to-vercel)) |
 | *Credential session expired* | Sessions last 1 hour (use **Renew session** in the 10-minute warning to extend), and a backend restart without `SESSION_SECRET` ends them — upload the config again |
 | *Connection failed* (AEP) | Confirm the sandbox is active and the credential has Query Service access |
+| *This API credential is not allowed to list sandboxes* | Add *Sandbox Administration › View Sandboxes* to the credential's product profile — or type the sandbox name in the **Sandbox name** field that appears, and connect |
+| *Sandbox "…" was not found in this organization* | The typed name doesn't match a sandbox: use its technical name (for example `dev-2`), not its title |
 | *Adobe's API did not answer within 30 s* | An Adobe API (IMS, sandboxes, Query Service, Catalog, Schema Registry) didn't respond in time — try again; check [Adobe's status page](https://status.adobe.com) if it keeps happening |
 | *Connection failed* (Direct) | Check host, port, database, user and password |
 | *Direct Connection is limited to …* | The host isn't in `DIRECT_ALLOWED_HOSTS`, or the port isn't in `DIRECT_ALLOWED_PORTS` — see [Mode 2](#mode-2--direct-connection) |

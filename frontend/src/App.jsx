@@ -5,6 +5,7 @@ import QueryPane from './QueryPane.jsx'
 import { IconBtn } from './Button.jsx'
 import { isRunShortcut, isFormatShortcut, isQueryServiceTarget, RUN_SHORTCUT, RUN_SHORTCUT_ARIA, FORMAT_SHORTCUT, FORMAT_SHORTCUT_ARIA } from './sqlStatements.js'
 import { useTheme } from './theme.js'
+import { isSandboxName, loadRecentSandboxes, rememberSandbox } from './sandboxNames.js'
 import ThemeToggle from './ThemeToggle.jsx'
 import { SessionTimer, SessionWarning } from './Session.jsx'
 import HistoryPanel from './HistoryPanel.jsx'
@@ -94,6 +95,9 @@ export default function App() {
   const [tenant, setTenant]               = useState('')
   const [sandboxes, setSandboxes]         = useState([])
   const [selectedSandbox, setSelectedSandbox] = useState('')
+  // 'list': pick from the loaded sandboxes; 'manual': type the name, offered when
+  // the credential may not list sandboxes (Load Sandboxes → SANDBOX_PERMISSION)
+  const [sandboxEntry, setSandboxEntry]   = useState('list')
 
   // Direct mode state
   const [directHost, setDirectHost]       = useState(storedText(storedDirect.host))
@@ -149,6 +153,8 @@ export default function App() {
   const aepGen                            = useRef(0)
   const sessionRef                        = useRef(session)
   useLayoutEffect(() => { sessionRef.current = session })
+  const tenantRef                         = useRef(tenant)
+  useLayoutEffect(() => { tenantRef.current = tenant })
 
   const [logs, setLogs]                   = useState([])
   const fileInputRef                      = useRef()
@@ -166,8 +172,8 @@ export default function App() {
 
   // remember this tab's connection for the next reload (see readStoredConn)
   useEffect(() => {
-    saveSessionString(CONN_KEY, JSON.stringify({ mode: connMode, sandbox: selectedSandbox, connected: connStatus === 'connected' }))
-  }, [connMode, selectedSandbox, connStatus])
+    saveSessionString(CONN_KEY, JSON.stringify({ mode: connMode, sandbox: selectedSandbox, manual: sandboxEntry === 'manual', connected: connStatus === 'connected' }))
+  }, [connMode, selectedSandbox, sandboxEntry, connStatus])
 
   // ── config upload ────────────────────────────────────────────────────────
   const resetAepState = () => {
@@ -177,6 +183,7 @@ export default function App() {
     setTenant('')
     setSandboxes([])
     setSelectedSandbox('')
+    setSandboxEntry('list')
     setSandboxNotice(null)
     if (connMode === 'aep') setConnStatus('idle')
   }
@@ -295,6 +302,7 @@ export default function App() {
       setTenant('')
       setSandboxes([])
       setSelectedSandbox('')
+      setSandboxEntry('list')
       setSandboxNotice(null)
       addLog('warn', wasConnected
         ? 'A config for another organization was uploaded in another browser tab, so this tab is now disconnected.'
@@ -318,7 +326,8 @@ export default function App() {
     loadSandboxes()
   }
 
-  // Resolves to the sandbox list, or null when it could not be loaded.
+  // Resolves to the sandbox list; 'manual' when the credential may not list
+  // sandboxes (the sandbox name can then be typed); null for other failures.
   const loadSandboxes = async () => {
     const gen = aepGen.current
     setLoadingSandboxes(true)
@@ -330,6 +339,7 @@ export default function App() {
       const list = res.data.sandboxes || []
       const warnings = []
       setSandboxes(list)
+      setSandboxEntry('list')
       setTenant(res.data.tenant || '')
       if (list.length === 0) {
         warnings.push('No sandboxes were returned. The credential may not have access to any sandbox — check its product profile in Adobe Admin Console.')
@@ -354,10 +364,16 @@ export default function App() {
       // reset meanwhile, or another org's session now (the CONNECTION_CHANGED handler says so)
       if (gen !== aepGen.current || isConnectionChanged(err.response?.status, err.response?.data)) return null
       const msg = err.response?.data?.error || err.message
-      const hint = err.response?.data?.hint
+      // not allowed to list sandboxes: the name can still be typed (Connect doesn't need the list)
+      const manual = err.response?.status === 403 && err.response?.data?.code === 'SANDBOX_PERMISSION'
+      const hint = [err.response?.data?.hint, manual && 'You can still connect by typing the sandbox name.'].filter(Boolean).join(' ')
+      if (manual) {
+        setSandboxes([])
+        setSandboxEntry('manual')
+      }
       setSandboxNotice({ tone: 'error', title: 'Could not load sandboxes', message: msg, hint })
       addLog('error', `Load sandboxes failed: ${msg.replace(/\s*\n\s*/g, ' ')}${hint ? ` ${hint}` : ''}`)
-      return null
+      return manual ? 'manual' : null
     } finally {
       setLoadingSandboxes(false)
     }
@@ -419,22 +435,35 @@ export default function App() {
     }
 
     // AEP mode
-    if (!session || !selectedSandbox) { addLog('error', 'Upload a config file and pick a sandbox first.'); return }
-    await connectSandbox(selectedSandbox)
+    if (!session || !selectedSandbox) { addLog('error', `Upload a config file and ${sandboxEntry === 'manual' ? 'type' : 'pick'} a sandbox first.`); return }
+    if (sandboxEntry === 'manual' && !isSandboxName(selectedSandbox)) {
+      addLog('error', `"${selectedSandbox}" is not a sandbox name: only lowercase letters, digits and hyphens.`)
+      return
+    }
+    await connectSandbox(selectedSandbox, sandboxEntry === 'manual')
   }
 
   // AEP mode: connect to `sandbox` (the session cookie holds the credentials).
-  const connectSandbox = async (sandbox) => {
+  // `typed`: the name was entered by hand, so it is remembered for next time.
+  const connectSandbox = async (sandbox, typed = false) => {
     const seq = ++connectSeq.current
+    // (from the ref: on a reload this runs before the closure sees the restored session)
+    const sessionOrg = sessionRef.current?.IMS_ORG ?? session?.IMS_ORG
     setConnecting(true)
     setConnStatus('connecting')
-    addLog('info', `Connecting to sandbox "${sandbox}"…`)
+    addLog('info', `Connecting to sandbox "${sandbox}"${typed ? ' (entered by hand)' : ''}…`)
     try {
-      const res = await api.post('/connect', { SANDBOX_NAME: sandbox, expectOrg: session?.IMS_ORG })
+      const res = await api.post('/connect', { SANDBOX_NAME: sandbox, expectOrg: sessionOrg })
       if (seq !== connectSeq.current) return // mode switched, or another org signed in meanwhile
       setConnStatus('connected')
       setConfigCollapsed(true)
       addLog('info', `Connected. Host: ${res.data.host} · DB: ${res.data.dbName}`)
+      // the tenant comes from the Query Service host (Load Sandboxes may not have found it)
+      if (res.data.tenant && !tenantRef.current) {
+        setTenant(res.data.tenant)
+        addLog('info', `Tenant: ${res.data.tenant} (from the Query Service host)`)
+      }
+      if (typed) rememberSandbox(sessionOrg, sandbox)
     } catch (err) {
       if (seq !== connectSeq.current) return
       setConnStatus('error')
@@ -461,6 +490,13 @@ export default function App() {
         setOrg(res.data.IMS_ORG || '')
         if (stored.mode === 'direct' || !stored.sandbox) return
         const list = await loadSandboxes()
+        // the credential may not list sandboxes: the name was typed, so use it again
+        if (list === 'manual') {
+          if (!isSandboxName(stored.sandbox)) return
+          setSelectedSandbox(stored.sandbox)
+          if (stored.connected) await connectSandbox(stored.sandbox, true)
+          return
+        }
         if (!list?.some(sb => sb.name === stored.sandbox)) return
         setSelectedSandbox(stored.sandbox)
         if (stored.connected) await connectSandbox(stored.sandbox)
@@ -513,6 +549,13 @@ export default function App() {
     setConnecting(false)
     setConnMode(mode)
     setConnStatus('idle')
+  }
+
+  // "Pick from list" next to a typed sandbox name: try loading the list again
+  // (if the credential still may not list sandboxes, the text field stays)
+  const handlePickFromList = () => {
+    if (!session) return
+    loadSandboxes()
   }
 
   const handleSandboxChange = (name) => {
@@ -763,6 +806,9 @@ export default function App() {
               onUpload={() => fileInputRef.current?.click()}
               onDismissNotice={() => setSandboxNotice(null)}
               onSandboxChange={handleSandboxChange}
+              sandboxEntry={sandboxEntry}
+              recentSandboxes={sandboxEntry === 'manual' ? loadRecentSandboxes(org) : []}
+              onPickFromList={handlePickFromList}
             />
           )}
           {connMode === 'direct' && (

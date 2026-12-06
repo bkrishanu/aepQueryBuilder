@@ -371,6 +371,12 @@ From [OPEN_ITEMS.md](OPEN_ITEMS.md):
 | Malformed session cookie gave 500 everywhere, Forget included; blank page with browser storage blocked; unchecked sandbox names | The cookie counts as missing; storage access is guarded and a top-level error boundary replaces a blank page; `SANDBOX_NAME` checked on every AEP route |
 | Frontend lint warnings | Fixed: the Dataset Explorer derives its per-sandbox view during render instead of copying it in effects; the editor keymap no longer takes a ref; dead code removed |
 
+### 6.3 Requested changes (2026-12-06)
+
+| Change | What it does |
+|---|---|
+| Sandbox name typed by hand ([OPEN_ITEMS.md](OPEN_ITEMS.md) item 70) | A credential that may not list sandboxes can type the sandbox name and connect; Connect no longer needs the sandbox-details permission; Tenant is filled after Connect; typed names are suggested next time |
+
 **Not planned (decided 2026-12-06):** the remaining features — §4.3 saved queries, §4.5 autocomplete,
 §4.6 Direct explorer, §4.11 charts, the rest of §4.13 shortcuts — and the dataset metadata columns in
 [SYSTEM_DATASET.md](SYSTEM_DATASET.md) §4. Their write-ups are kept for reference.

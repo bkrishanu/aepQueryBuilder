@@ -5,8 +5,8 @@ export function Logo({ className = 'w-9 h-9' }) {
   return <img src="/favicon.svg" alt="AEP Query Editor logo" className={`${className} shrink-0`} />
 }
 
-export function Label({ children }) {
-  return <label className={labelCls}>{children}</label>
+export function Label({ children, htmlFor }) {
+  return <label htmlFor={htmlFor} className={labelCls}>{children}</label>
 }
 
 export function ReadonlyField({ value, placeholder }) {

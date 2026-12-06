@@ -675,6 +675,129 @@ try {
       headers.includes('note') && !searchSmall && JSON.stringify(listed) === '["c1","c10","c11","c12"]', `headers ${JSON.stringify(headers)}, search with 5 columns ${searchSmall}, listed ${JSON.stringify(listed)}`)
   })
 
+  // ════ SANDBOX NAME TYPED BY HAND ════
+  // A credential that may not list sandboxes (the fake one with CLIENT_SECRET
+  // "nosandbox": refused Sandbox Management everywhere, Query Service and
+  // Catalog in "prod"; allowed in "dev"), in a browser context of its own.
+  await section('MAN — sandbox name typed by hand', async () => {
+    const ctx = await browser.createBrowserContext()
+    try {
+      const p = await ctx.newPage()
+      await p.setViewport({ width: 1400, height: 900 })
+      p.on('pageerror', e => pageErrors.push(e.message.slice(0, 200)))
+      const restrictedConfig = path.join(path.dirname(configPath), 'restricted.json')
+      fs.writeFileSync(restrictedConfig, JSON.stringify({ API_KEY: 'e2e-client-id', CLIENT_SECRET: 'nosandbox', SCOPES: 'openid, AdobeID', IMS_ORG: 'E2E@AdobeOrg' }))
+      const pWait = (fn, arg, timeout = 10000) => p.waitForFunction(fn, { timeout }, arg).then(() => true, () => false)
+      const pText = (re, timeout) => pWait((src) => new RegExp(src).test(document.body.innerText), re.source, timeout)
+      const pPill = (label) => pWait((l) => [...document.querySelectorAll('header span, header div')].some(e => e.childElementCount === 0 && e.textContent.trim() === l), label)
+      const pButton = (label) => p.evaluateHandle((l) => [...document.querySelectorAll('button')].find(b => b.getClientRects().length
+        && [b.getAttribute('aria-label'), b.title, b.textContent.trim()].includes(l)) || null, label)
+      const pClick = async (label) => {
+        const el = (await pButton(label)).asElement()
+        if (!el) throw new Error(`no button "${label}"`)
+        await el.click()
+      }
+      const field = '#aep-sandbox-name'
+      const typeName = async (name) => {
+        await p.click(field, { clickCount: 3 })
+        await p.evaluate((f) => { const i = document.querySelector(f); i.select() }, field)
+        await p.keyboard.press('Backspace')
+        await p.type(field, name)
+      }
+      const state = () => p.evaluate((f) => {
+        const i = document.querySelector(f)
+        const connect = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Connect')
+        return { field: !!i, value: i?.value, disabled: i?.disabled, select: !!document.querySelector('select'), connectDisabled: connect?.disabled ?? null,
+          error: document.getElementById('aep-sandbox-name-error')?.textContent || '' }
+      }, field)
+      const logLines = () => p.evaluate(() => document.body.innerText)
+
+      await p.goto(site, { waitUntil: 'networkidle0' })
+      await (await p.$('input[type=file]')).uploadFile(restrictedConfig)
+      await pText(/Config verified/)
+      await pClick('Load Sandboxes')
+      const refused = await pText(/not allowed to list sandboxes/)
+      const hinted = await pText(/You can still connect by typing the sandbox name\./)
+      const s1 = await state()
+      check('MAN-1 Load Sandboxes refused (no View Sandboxes permission): the error stays, says the name can be typed, and a Sandbox name field replaces the picker',
+        refused && hinted && s1.field && !s1.select && s1.connectDisabled === true, JSON.stringify({ refused, hinted, ...s1 }))
+
+      await p.type(field, ' Dev')
+      const s2 = await state()
+      await typeName('dev_1')
+      const s3 = await state()
+      check('MAN-2 what is typed is lower-cased; a name with other characters shows the rule and Connect stays disabled',
+        s2.value === 'dev' && s2.connectDisabled === false && s3.value === 'dev_1' && /lowercase letters, digits and hyphens/.test(s3.error) && s3.connectDisabled === true,
+        JSON.stringify({ s2, s3 }))
+
+      await typeName('nope')
+      await pClick('Connect')
+      const notFound = await pText(/Connection failed: Sandbox "nope" was not found in this organization/)
+      const failedPill = await pPill('Failed')
+      await typeName('prod')
+      await pClick('Connect')
+      const noQs = await pText(/Connection failed: User is missing required permissions to use Query Service API/)
+      check('MAN-3 an unknown sandbox says it was not found; a sandbox the credential can\'t use says why', notFound && failedPill && noQs, JSON.stringify({ notFound, failedPill, noQs }))
+
+      await typeName('dev')
+      await p.keyboard.press('Enter')
+      const connected = await pPill('Connected')
+      const typedLog = await pText(/Connecting to sandbox "dev" \(entered by hand\)/)
+      const tenantLog = await pText(/Tenant: \S+ \(from the Query Service host\)/)
+      const tenantField = await p.evaluate(() => [...document.querySelectorAll('input[readonly]')].map(i => i.value))
+      const explorer = await pText(/dev_orders/, 15000)
+      check('MAN-4 Enter connects with the typed name: the console says it was typed, Tenant is filled from the Query Service host, the Dataset Explorer loads',
+        connected && typedLog && tenantLog && tenantField.filter(Boolean).length === 2 && explorer, JSON.stringify({ connected, typedLog, tenantLog, tenantField: tenantField.map(Boolean), explorer }))
+
+      // a query runs in the typed sandbox
+      const editor = await p.evaluateHandle(() => [...document.querySelectorAll('.cm-content')].find(e => e.offsetParent))
+      await editor.asElement().click()
+      await p.keyboard.type('select 1')
+      const runReq = p.waitForRequest(r => r.method() === 'POST' && /\/api\/query$/.test(r.url()), { timeout: 5000 }).catch(() => null)
+      await p.keyboard.down('Control'); await p.keyboard.press('Enter'); await p.keyboard.up('Control')
+      const req = await runReq
+      const ran = await pText(/Query executed|Showing rows|1 row/)
+      check('MAN-5 a query runs in the typed sandbox', !!req && JSON.parse(req.postData()).SANDBOX_NAME === 'dev' && ran, `sandbox ${req && JSON.parse(req.postData()).SANDBOX_NAME}, ran ${ran}`)
+
+      await pClick('Expand configuration')
+      const s4 = await state()
+      const pick = await p.evaluate(() => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Pick from list')?.disabled)
+      check('MAN-6 while connected the name field and Pick from list are locked', s4.disabled === true && pick === true, JSON.stringify({ ...s4, pick }))
+
+      await p.reload({ waitUntil: 'networkidle0' })
+      const back = await pPill('Connected')
+      const s5 = await state()
+      check('MAN-7 a reload reconnects to the typed sandbox (the list is still refused)', back && s5.field && s5.value === 'dev', JSON.stringify({ back, ...s5 }))
+
+      await (await p.$('input[type=file]')).uploadFile(restrictedConfig)
+      const renewed = await pText(/Session renewed/)
+      const kept = await pPill('Connected')
+      const s6 = await state()
+      check('MAN-8 re-uploading the same org\'s config keeps the typed sandbox and the connection', renewed && kept && s6.value === 'dev', JSON.stringify({ renewed, kept, ...s6 }))
+
+      await pClick('Disconnect')
+      await pPill('Not connected')
+      const suggestions = await p.evaluate(() => [...document.querySelectorAll('#aep-recent-sandboxes option')].map(o => o.value))
+      const listAttr = await p.$eval(field, i => i.getAttribute('list'))
+      check('MAN-9 a typed name that connected is offered again (recent names for the organization)', JSON.stringify(suggestions) === '["dev"]' && listAttr === 'aep-recent-sandboxes', JSON.stringify({ suggestions, listAttr }))
+
+      await pClick('Pick from list')
+      await pText(/Load sandboxes failed/)
+      await sleep(300)
+      const s7 = await state()
+      const again = await pText(/You can still connect by typing the sandbox name\./)
+      check('MAN-10 Pick from list loads the list again; still refused, the name field stays', s7.field && !s7.select && again, JSON.stringify({ ...s7, again }))
+
+      await pClick('Forget')
+      await pText(/Credentials cleared/)
+      const s8 = await state()
+      check('MAN-11 Forget clears the typed sandbox and goes back to the picker', !s8.field && s8.select, JSON.stringify(s8))
+      if (!(await logLines()).length) throw new Error('page empty')
+    } finally {
+      await ctx.close()
+    }
+  })
+
   // ════ SESSION EXPIRY ════
   // The countdown runs on the browser's clock, so moving that clock forward
   // reaches the warning and the end of the 1-hour session in seconds. A browser

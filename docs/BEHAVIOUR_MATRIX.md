@@ -157,6 +157,24 @@ a history entry that quickly; the test waits for it.
 | CON-16 | Sandbox list paging, permission errors, tenant | As described | U (backend) |
 | CON-17 | Countdown colour | Plain, amber in the last 10 minutes, red in the last 2 | B (browser clock moved forward) |
 
+### Sandbox name typed by hand (credential without View Sandboxes)
+
+| ID | Situation | Expected | Test |
+|----|-----------|----------|------|
+| MAN-1 | Load Sandboxes refused (`SANDBOX_PERMISSION`) | Error stays, says the name can be typed; Sandbox name field replaces the picker | B, L |
+| MAN-2 | Typing | Lower-cased; other characters show the rule, Connect disabled | B, U (`sandboxNames.test.js`), L |
+| MAN-3 | Unknown sandbox; sandbox the credential can't use | "Sandbox "…" was not found in this organization"; Query Service's reason | B, U (backend), L |
+| MAN-4 | Typed name, Enter | Connected; console says it was typed; Tenant filled from the host; Dataset Explorer loads | B, U (backend: details refused, tenant returned), L |
+| MAN-5 | Query | Runs in the typed sandbox | B, L |
+| MAN-6 | Connected | Name field and Pick from list locked | B |
+| MAN-7 | Reload | Reconnects to the typed sandbox | B, L |
+| MAN-8 | Same-org re-upload | Typed sandbox and connection kept | B, L |
+| MAN-9 | Next time | Names that connected are suggested (per organization) | B, U, L |
+| MAN-10 | Pick from list, still refused | Field stays | B |
+| MAN-11 | Forget | Typed sandbox cleared; picker back | B, L |
+| MAN-12 | Credential that may list sandboxes | Picker as before, no name field | E (every AEP check), L |
+| MAN-13 | Sandbox names on every route | Only lowercase letters, digits and hyphens; refused before calling Adobe | U (backend) |
+
 ### Direct Connection
 
 | ID | Situation | Expected | Test |

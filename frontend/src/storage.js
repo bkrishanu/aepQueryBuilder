@@ -1,7 +1,7 @@
 // ─── localStorage helpers ────────────────────────────────────────────────────
 // Only non-sensitive preferences and editor state go here: theme, query tabs,
-// query history (SQL text + stats, never results) and Direct Connection
-// profiles (never passwords). Every access is wrapped — storage can be full,
+// query history (SQL text + stats, never results), Direct Connection
+// profiles (never passwords) and sandbox names typed by hand. Every access is wrapped — storage can be full,
 // disabled (private mode, blocked site data) or hold data from an older version.
 
 export const STORAGE_KEYS = {
@@ -9,6 +9,7 @@ export const STORAGE_KEYS = {
   tabs:     'aepqe.tabs.v1',
   history:  'aepqe.history.v1',
   profiles: 'aepqe.profiles.v1',
+  recentSandboxes: 'aepqe.recentSandboxes.v1', // { [IMS_ORG]: [sandbox name, …] } — names typed by hand
 }
 
 export function loadJSON(key, fallback) {

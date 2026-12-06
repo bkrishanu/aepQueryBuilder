@@ -44,8 +44,14 @@ function aepHeaders({ token, API_KEY, IMS_ORG, SANDBOX_NAME }) {
   }
 }
 
-/** A usable sandbox name: non-empty text of reasonable length (it goes into a header and a URL). */
-const isSandboxName = (v) => typeof v === 'string' && v.trim() !== '' && v.length <= 255
+/**
+ * A sandbox name as Adobe makes them: lowercase letters, digits and hyphens,
+ * starting with a letter or digit. It goes into a header and a URL path, and
+ * since the user may type it (when the credential can't list sandboxes),
+ * anything else is refused before calling Adobe.
+ */
+const SANDBOX_NAME_RE = /^[a-z0-9][a-z0-9-]{0,254}$/
+const isSandboxName = (v) => typeof v === 'string' && SANDBOX_NAME_RE.test(v)
 
 /**
  * Readable message from any error the routes catch: an Adobe API (axios) error

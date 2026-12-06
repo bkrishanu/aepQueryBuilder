@@ -178,13 +178,62 @@ test('other Adobe failures return 502', async () => {
   assert.equal(r.data.error, 'Internal error')
 })
 
-test('Connect URL-encodes the sandbox name and returns the connection details', async () => {
+test('Connect returns the connection details and the tenant, never the Query Service token', async () => {
   await signIn()
-  const r = await api.request('POST', '/connect', { SANDBOX_NAME: 'dev/../x' })
+  const r = await api.request('POST', '/connect', { SANDBOX_NAME: 'dev-2' })
   assert.equal(r.status, 200, r.text)
-  assert.ok(calls.some(c => c.url.endsWith('/sandboxes/dev%2F..%2Fx')))
-  assert.deepEqual(r.data, { host: 'acme.platform-query.adobe.io', port: 80, dbName: 'dev:all', username: 'TESTORG@AdobeOrg' })
+  assert.ok(calls.some(c => c.url.endsWith('/sandboxes/dev-2')))
+  assert.deepEqual(r.data, { host: 'acme.platform-query.adobe.io', port: 80, dbName: 'dev:all', username: 'TESTORG@AdobeOrg', tenant: 'acme' })
   assert.equal(await api.request('POST', '/connect', {}).then(x => x.status), 400)
+})
+
+test('a sandbox name that isn\'t lowercase letters, digits and hyphens is refused before calling Adobe', async () => {
+  await ensureSession()
+  for (const name of ['dev/../x', 'Dev', 'dev_1', '-dev', 'dev 1', 'dev\r\nx', 'a'.repeat(256), ['dev']]) {
+    calls.length = 0
+    const r = await api.request('POST', '/connect', { SANDBOX_NAME: name })
+    assert.equal(r.status, 400, JSON.stringify(name))
+    assert.match(r.data.error, /lowercase letters, digits and hyphens/)
+    assert.equal(calls.length, 0, JSON.stringify(name))
+  }
+})
+
+test('Connect goes on when the sandbox details are refused (no View Sandboxes permission)', async () => {
+  await ensureSession()
+  for (const status of [401, 403]) {
+    routes.sandbox = () => Promise.reject(httpError(status, { message: 'The user does not have READ permission to access the sandbox.' }))
+    calls.length = 0
+    const r = await api.request('POST', '/connect', { SANDBOX_NAME: 'dev' })
+    assert.equal(r.status, 200, `${status}: ${r.text}`)
+    assert.equal(r.data.tenant, 'acme')
+    assert.ok(calls.some(c => c.url.endsWith('/query/connection_parameters')))
+  }
+  // other failures still stop it
+  routes.sandbox = () => Promise.reject(httpError(500, { message: 'Internal error' }))
+  const r = await api.request('POST', '/connect', { SANDBOX_NAME: 'dev' })
+  assert.equal(r.status, 500)
+  assert.match(r.data.error, /Internal error/)
+})
+
+test('an unknown sandbox gets SANDBOX_NOT_FOUND, from Sandbox Management or from Query Service', async () => {
+  await ensureSession()
+  routes.sandbox = () => Promise.reject(httpError(404, { message: 'The sandbox was not found. Refresh the page and try again.' }))
+  let r = await api.request('POST', '/connect', { SANDBOX_NAME: 'nope' })
+  assert.equal(r.status, 404)
+  assert.equal(r.data.code, 'SANDBOX_NOT_FOUND')
+  assert.match(r.data.error, /Sandbox "nope" was not found in this organization/)
+  assert.doesNotMatch(r.data.error, /Refresh the page/)
+  // without the permission the details are refused, and Query Service says it
+  routes.sandbox = () => Promise.reject(httpError(403, { message: 'no READ permission' }))
+  routes.connectionParameters = () => Promise.reject(httpError(400, { message: 'Sandbox with name = nope not found' }))
+  r = await api.request('POST', '/connect', { SANDBOX_NAME: 'nope' })
+  assert.equal(r.status, 404)
+  assert.equal(r.data.code, 'SANDBOX_NOT_FOUND')
+  // a Query Service refusal is passed on as it is
+  routes.connectionParameters = () => Promise.reject(httpError(403, { message: 'User is missing required permissions to use Query Service API' }))
+  r = await api.request('POST', '/connect', { SANDBOX_NAME: 'nope' })
+  assert.equal(r.status, 500)
+  assert.match(r.data.error, /missing required permissions to use Query Service/)
 })
 
 test('Dataset Explorer: datasets stream by page, filtered, with merge policies', async () => {

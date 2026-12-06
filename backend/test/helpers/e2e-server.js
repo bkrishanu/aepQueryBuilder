@@ -2,7 +2,8 @@
 // Adobe's APIs replaced by a fake axios and PostgreSQL by the fake server in
 // fake-postgres.js, so nothing leaves the machine and no credentials are needed.
 //   node test/helpers/e2e-server.js        (PORT, default 4130)
-// AEP mode accepts any config whose CLIENT_SECRET isn't "wrong", offers the
+// AEP mode accepts any config whose CLIENT_SECRET isn't "wrong" ("nosandbox" is a
+// credential that may not list sandboxes and may use only "dev"), offers the
 // sandboxes "prod" and "dev" (two customer datasets, one of them in Profile, a
 // profile snapshot, an AJO system dataset and a segment snapshot each), and
 // connects them to the fake PostgreSQL server;
@@ -20,11 +21,29 @@ async function main() {
   mockModule('axios', {
     post(url, body) {
       if (!url.includes('/ims/token')) return Promise.reject(new Error(`unexpected POST ${url}`))
-      return body.get('client_secret') === 'wrong'
+      const secret = body.get('client_secret')
+      return secret === 'wrong'
         ? Promise.reject(httpError(400, { error: 'invalid_client', error_description: 'invalid client_secret parameter' }))
-        : Promise.resolve({ data: { access_token: 'fake-token' } })
+        : Promise.resolve({ data: { access_token: secret === 'nosandbox' ? 'fake-token-restricted' : 'fake-token' } })
     },
     get(url, opts) {
+      const sandbox = opts?.headers?.['x-sandbox-name']
+      const restricted = opts?.headers?.Authorization === 'Bearer fake-token-restricted'
+      const known = sandbox === 'prod' || sandbox === 'dev'
+      // the restricted credential (CLIENT_SECRET "nosandbox"), as a real one seen live: no
+      // View Sandboxes permission, and Query Service / Catalog only in "dev"
+      if (restricted && url.includes('/sandbox-management/sandboxes')) {
+        return Promise.reject(httpError(403, { message: 'The user does not have READ permission to access the sandbox. Contact your administrator to gain access.' }))
+      }
+      if (restricted && sandbox === 'prod' && url.endsWith('/query/connection_parameters')) {
+        return Promise.reject(httpError(403, { message: 'User is missing required permissions to use Query Service API' }))
+      }
+      if (restricted && sandbox === 'prod' && url.endsWith('/catalog/dataSets')) {
+        return Promise.reject(httpError(403, { title: 'ForbiddenError', message: 'Given user does not have permission to resource action READ status 403' }))
+      }
+      // a sandbox that doesn't exist, answered as Adobe does
+      if (!known && url.includes('/sandbox-management/sandboxes/')) return Promise.reject(httpError(404, { message: 'The sandbox was not found. Refresh the page and try again.' }))
+      if (!known && url.endsWith('/query/connection_parameters')) return Promise.reject(httpError(400, { message: `Sandbox with name = ${sandbox} not found` }))
       if (url.endsWith('/sandbox-management/sandboxes')) {
         return Promise.resolve({ data: { sandboxes: [{ name: 'prod', title: 'Production', type: 'production' }, { name: 'dev', title: 'Dev' }] } })
       }
@@ -35,7 +54,6 @@ async function main() {
       if (url.endsWith('/catalog/dataSets')) {
         // one page per sandbox (see the comment at the top)
         if (opts?.params?.start) return Promise.resolve({ data: {} })
-        const sandbox = opts?.headers?.['x-sandbox-name']
         return Promise.resolve({ data: {
           [`${sandbox}-1`]: { name: `${sandbox}_orders`, classification: { managedBy: 'CUSTOMER' }, tags: { unifiedProfile: ['enabled:true'] }, extensions: { adobe_lakeHouse: { metrics: { rowCount: 1234567 } } }, schemaRef: { id: 'https://ns.adobe.com/e2e/schemas/orders' } },
           [`${sandbox}-2`]: { name: `${sandbox}_customers`, classification: { managedBy: 'CUSTOMER' }, schemaRef: { id: 'https://ns.adobe.com/e2e/schemas/customers' } },

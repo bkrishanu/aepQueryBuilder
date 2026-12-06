@@ -19,7 +19,8 @@ in `9f45876`; items 64–65 came from reading the files that read had left out, 
 review after that, deployed in `3e2e58e`; items 68–69 came from building the behaviour matrix
 ([BEHAVIOUR_MATRIX.md](BEHAVIOUR_MATRIX.md)) after that, deployed in `362eda8`; the review after
 that found no bugs and automated five more rows of the matrix, and so did the one after `dc4fa9a`,
-which added 11 rows for README promises the matrix had missed (see its last sections).
+which added 11 rows for README promises the matrix had missed (see its last sections). Item 70
+is a requested change: typing the sandbox name when the credential can't list sandboxes.
 
 | # | Item | Kind | Effort | Status |
 |---|------|------|--------|--------|
@@ -92,6 +93,7 @@ which added 11 rows for README promises the matrix had missed (see its last sect
 | 67 | Re-uploading the same org's config while connected disconnected the tab and cancelled its running queries without saying so | Functionality | S | **Done** |
 | 68 | Ctrl+Shift+F did nothing outside the editor, although the Format button gives it as its shortcut | Functionality | S | **Done** |
 | 69 | A short JSON value in a text column didn't open with a click, as a JSON cell does | Functionality | S | **Done** |
+| 70 | A credential without the View Sandboxes permission couldn't connect at all: the sandbox name can now be typed | Functionality (requested change) | M | **Done** |
 
 ---
 
@@ -671,6 +673,32 @@ already cover: 71 checks. Writing it found two bugs:
 Tests: both checks fail on the code before the fix. The browser test was split into a shared
 set-up (`e2e/harness.mjs`) and its checks; 62 pass. The behaviour suite's 71 checks pass, and
 so do 54 frontend and 94 backend unit tests; lint is clean.
+
+
+### 70. Sandbox name typed by hand (requested change)
+
+Designed with the questions answered in [MANUAL_SANDBOX_DESIGN.md](MANUAL_SANDBOX_DESIGN.md).
+A credential whose product profile lacks *Sandbox Administration › View Sandboxes* was refused
+Load Sandboxes, and Connect too: its first call reads the sandbox's details from Sandbox
+Management. Checked with such a credential, it may still use Query Service, Catalog and Schema
+Registry in a sandbox it's given.
+
+- When Load Sandboxes is refused with that error, the picker becomes a **Sandbox name** field
+  (lower-cased as typed; only lowercase letters, digits and hyphens; Enter connects), and the
+  error panel says the name can be typed. **Pick from list** tries the list again.
+- Connect carries on when the sandbox details are refused (401 / 403); a sandbox that doesn't
+  exist gets `404 SANDBOX_NOT_FOUND` with a clear message, whether Sandbox Management or Query
+  Service reports it. Connect also returns the tenant, so **Tenant** is filled after Connect.
+- The backend accepts only names of lowercase letters, digits and hyphens on every route.
+- A reload reconnects to a typed sandbox; same-org re-upload keeps it; Forget and another org
+  reset it. Names that connected are suggested next time (per organization, names only).
+
+Tests: 4 backend tests (97 pass), 5 frontend unit tests (59 pass), and 11 behaviour checks
+MAN-1–11 with a fake credential that behaves like the real one (99 pass, three runs). Against
+the real APIs with the restricted credential (on a local build): refused list, unknown and
+not-allowed sandboxes, typed connect, the Explorer (datasets and a schema), a query, reload,
+re-upload, suggestions and Forget all pass, and the full credential still gets the picker.
+The Playwright walk-through (55 checks) and the other real-service scripts pass on the same build.
 
 ---
 
