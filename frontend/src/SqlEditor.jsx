@@ -6,6 +6,7 @@ import { Prec, StateField, StateEffect } from '@codemirror/state'
 import { syntaxHighlighting } from '@codemirror/language'
 import { oneDarkHighlightStyle } from '@codemirror/theme-one-dark'
 import { resolveStatements, splitStatements } from './sqlStatements.js'
+import { clipMessage } from './errorText.js'
 
 // ─── DBeaver-inspired light theme (white background) ─────────────────────────
 // Colour mapping mirrors DBeaver's SQL syntax on a white editor background:
@@ -196,7 +197,8 @@ class ErrorMessageWidget extends WidgetType {
     const el = document.createElement('div')
     el.className = 'cm-sqlErrorMsg'
     el.setAttribute('role', 'alert')
-    el.textContent = this.message
+    // the whole message is in the result panel; a long one is cut short here
+    el.textContent = clipMessage(this.message) ?? this.message
     return el
   }
 }

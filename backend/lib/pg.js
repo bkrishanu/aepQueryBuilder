@@ -185,23 +185,80 @@ async function withPgClient({ host, address, port, database, user, password }, f
 // or a non-Postgres exception — is a server-side failure → HTTP 500.
 const USER_ERROR_CLASSES = new Set(['0A', '21', '22', '23', '26', '2B', '2F', '34', '3D', '3F', '42', '44', 'P0'])
 
-/** HTTP status that describes an error: 400 for a problem with the user's SQL, else 500. */
-function errorHttpStatus(err) {
-  const code = typeof err?.code === 'string' ? err.code : ''
+// Query Service often leaves the standard fields out and says it in the message:
+// a generic code (58000, XX000, 08P01) with the real one written out
+// ("SQLSTATE: 42703", or an error class such as [TABLE_OR_VIEW_NOT_FOUND]),
+// and no position field but "line 2:3" (column from 1) or "line 1 pos 7"
+// (column from 0), counted within the statement as sent.
+const GENERIC_CODES = new Set(['58000', 'XX000', '08P01'])
+const ERROR_CLASS_CODES = {
+  TABLE_OR_VIEW_NOT_FOUND: '42P01',
+  UNRESOLVED_COLUMN: '42703',
+  UNRESOLVED_ROUTINE: '42883',
+  PARSE_SYNTAX_ERROR: '42601',
+  SCHEMA_NOT_FOUND: '3F000',
+}
+
+/** The SQLSTATE a Query Service message states, or undefined. */
+function codeFromMessage(message) {
+  const stated = /\bSQLSTATE:\s*([0-9A-Z]{5})\b/.exec(message)
+  if (stated) return stated[1]
+  for (const m of message.matchAll(/\[([A-Z][A-Z_]+)(?:\.[A-Z_]+)?\]/g)) {
+    if (ERROR_CLASS_CODES[m[1]]) return ERROR_CLASS_CODES[m[1]]
+  }
+  return undefined
+}
+
+/** 1-based character position in `statement` that a Query Service message points at, or undefined. */
+function positionFromMessage(message, statement) {
+  let line, col // col: 1-based
+  const colon = /\bline (\d+):(\d+)\b/.exec(message)
+  if (colon) {
+    line = +colon[1]; col = +colon[2]
+  } else {
+    const pos = [...message.matchAll(/\bline (\d+) pos (\d+)\b/g)].pop()
+    if (!pos) return undefined
+    line = +pos[1]; col = +pos[2] + 1
+  }
+  const lines = statement.split('\n')
+  if (line < 1 || line > lines.length || col < 1 || col > lines[line - 1].length + 1) return undefined
+  let offset = 0
+  for (let i = 0; i < line - 1; i++) offset += lines[i].length + 1
+  return offset + col
+}
+
+/** { code, position } of a database error, from its fields or (Query Service) its message. */
+function errorDetails(err, statement) {
+  let code = typeof err?.code === 'string' ? err.code : ''
+  const message = typeof err?.message === 'string' ? err.message : ''
+  // only database errors (they carry a code) are read; other exceptions are left alone
+  if (GENERIC_CODES.has(code)) code = codeFromMessage(message) || code
+  let position = err?.position ? parseInt(err.position, 10) : undefined
+  if (!position && code && typeof statement === 'string') position = positionFromMessage(message, statement)
+  return { code, position }
+}
+
+/**
+ * HTTP status that describes an error: 400 for a problem with the user's SQL, else 500.
+ * `statement`: the SQL the error is about, when there is one.
+ */
+function errorHttpStatus(err, statement) {
+  const { code, position } = errorDetails(err, statement)
   if (USER_ERROR_CLASSES.has(code.slice(0, 2))) return 400
-  // Query Service reports many user errors as XX000, but only those point at a position
-  if (err?.position) return 400
+  // an error that points into the SQL is about the SQL
+  if (position) return 400
   return 500
 }
 
-/** Postgres error → { error, code?, position?, hint?, detail?, httpStatus } for the client. */
-function pgErrorInfo(err) {
+/** Postgres error (from running `statement`) → { error, code?, position?, hint?, detail?, httpStatus } for the client. */
+function pgErrorInfo(err, statement) {
   const info = { error: err.message || String(err) }
-  if (err.code) info.code = err.code
-  if (err.position) info.position = parseInt(err.position, 10)
+  const { code, position } = errorDetails(err, statement)
+  if (code) info.code = code
+  if (position) info.position = position
   if (err.hint) info.hint = err.hint
   if (err.detail) info.detail = err.detail
-  info.httpStatus = errorHttpStatus(err)
+  info.httpStatus = errorHttpStatus(err, statement)
   return info
 }
 
@@ -500,7 +557,7 @@ async function runStatements(client, statements, signal, emit, limits, useCursor
       if (signal?.aborted) throw new QueryCancelledError()
       // a result set that fails part-way through keeps its slot, now as the failure
       const failed = (status) => {
-        const info = { statement, index: i, status, duration: Date.now() - t0, columns: [], rowCount: null, command: null, ...pgErrorInfo(err) }
+        const info = { statement, index: i, status, duration: Date.now() - t0, columns: [], rowCount: null, command: null, ...pgErrorInfo(err, statement) }
         if (entry && err.opened) Object.assign(entry, info)
         else results.push(info)
         return info

@@ -324,6 +324,25 @@ try {
   check('dates and timestamps show as the database wrote them (microseconds, no time-zone shift)',
     await waitText(/2024-01-01 10:00:00\.123456\b/) && !/T\d\d:\d\d:\d\d\.\d{3}Z/.test(await text()))
 
+  // ── Query Service errors: location and SQLSTATE come from the message ──
+  const runSql = async (sql) => {
+    await typeSql(page, sql)
+    await page.keyboard.down('Control'); await page.keyboard.press('Enter'); await page.keyboard.up('Control')
+  }
+  await runSql('select qs_syntax')
+  const located = await waitText(/Failed at line 1, column 8/)
+  await clickButton('Show in editor')
+  const marked = await page.waitForFunction(() => document.querySelector('.cm-sqlError')?.textContent === 'qs_syntax', { timeout: 5000 }).then(() => true, () => false)
+  check('a Query Service syntax error ("line 1:8" in the message) is located, and Show in editor marks the token', located && marked)
+  await runSql('select * from no_such_table')
+  check('an unknown table (code 58000, class in the message) shows SQLSTATE 42P01 at its column',
+    await waitText(/Failed at line 1, column 15/) && await waitText(/SQLSTATE 42P01/) && !/SQLSTATE 58000/.test(await text()))
+  await runSql('select huge_failure')
+  const clippedShown = await waitText(/Show more \(3,\d{3} characters\)/) && !/END_OF_MESSAGE/.test(await text())
+  await clickButton(await page.evaluate(() => [...document.querySelectorAll('button')].find(b => b.textContent.startsWith('Show more'))?.textContent.trim()))
+  const fullShown = await waitText(/END_OF_MESSAGE/) && await waitText(/Show less/)
+  check('a very long error message is cut short, and Show more shows all of it', clippedShown && fullShown, `clipped ${clippedShown}, full ${fullShown}`)
+
   // ── another browser tab connects elsewhere: this one stops instead of running there ──
   const other = await browser.newPage()
   await other.goto(SITE, { waitUntil: 'networkidle0' })

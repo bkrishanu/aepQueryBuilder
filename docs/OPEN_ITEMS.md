@@ -11,7 +11,8 @@ second full read after `debd4e6`, deployed in `9e024fd`; items 41–43 came from
 that, deployed in `e3086b4`; items 44–46 came from a full read after `e3086b4`, deployed in
 `6213251`; items 47–49 came from the review after that, deployed in `cc4b2e8`; items 50–52 came
 from the review after that, deployed in `d4b9ea6`; items 53–55 came from a full read after that, deployed in
-`28c8a55`; the review after that found no bugs (see "Review after `28c8a55`" below).
+`28c8a55`; the review after that found no bugs (see "Review after `28c8a55`" below); items 56–58
+came from a browser walk-through of the live site with real credentials after `74e61e8`.
 
 | # | Item | Kind | Effort | Status |
 |---|------|------|--------|--------|
@@ -70,6 +71,9 @@ from the review after that, deployed in `d4b9ea6`; items 53–55 came from a ful
 | 53 | A sign-in taken off the rate-limit counter after its window ended left a counter at -1 with no expiry | Security | S | **Done** |
 | 54 | Past 10 query tabs across two browser tabs, the ones a browser tab added itself were left out of the saved copy | Data | S | **Done** |
 | 55 | After a network error the Dataset Explorer could only be brought back by reloading the page | Functionality | S | **Done** |
+| 56 | With Query Service, a SQL error was never located: no line and column, no **Show in editor**, no mark in the editor | Functionality | S | **Done** |
+| 57 | Unknown tables and columns were reported as SQLSTATE 58000, a server failure (HTTP 500), instead of an error in the SQL | Functionality | S | **Done** |
+| 58 | A very long error message (Query Service can echo the whole statement) filled the result panel and the console | Usability | S | **Done** |
 
 ---
 
@@ -495,6 +499,37 @@ No bugs found. The follow-up work:
   early. It now waits for a new notice and for the field itself.
 
 Tests: 82 backend, 45 frontend; the browser test's 54 checks pass.
+
+### 56–58. Browser walk-through of the live site after `74e61e8`
+
+The live site was driven in a browser (Playwright) with real credentials: AEP and Direct
+Connection, queries, errors, paging, sorting, downloads, copy, Format, Explain, history, query
+tabs across a reload, Cancel, the Dataset Explorer, themes and a phone-width layout. Everything
+worked except error reporting:
+
+- **56.** The app locates a SQL error from the standard PostgreSQL `position` field, which Query
+  Service never sends: it writes the place in the message instead, as `line 2:3` (column from 1)
+  for syntax errors or `line 1 pos 7` (column from 0) for unknown names. So a failed statement
+  never showed its line and column, **Show in editor** never appeared and nothing was marked in
+  the editor. The fake PostgreSQL server used by the tests sends `position`, so the tests passed.
+  The backend now reads the place from the message when the field is missing and turns it into
+  a position in the statement; a place outside the statement is ignored.
+- **57.** Query Service reports an unknown table or column with the generic code 58000 and
+  writes the real one in the message (`SQLSTATE: 42703`, or an error class such as
+  `[TABLE_OR_VIEW_NOT_FOUND]`). The result showed "SQLSTATE 58000" and the request log counted a
+  typo as a server failure (500). When the code is a generic one (58000, XX000, 08P01), the
+  stated SQLSTATE is used, or the one for a known error class (42P01 for a missing table), so
+  these are errors in the SQL (400).
+- **58.** A long statement that Query Service rejects comes back in full inside the error, which
+  filled the result panel and the console. Messages over 600 characters or 10 lines are now cut
+  short with **Show more** in the result panel; the console and the editor's error note show the
+  shortened text.
+
+Tests: 92 backend (the message shapes Query Service returned live: syntax errors on the first
+and a later line, unknown column and table, a place outside the statement, a server failure that
+stays 500, the standard fields taking precedence), 48 frontend; the browser test (57 checks)
+adds a Query Service syntax error located and marked in the editor, an unknown table shown as
+42P01 at its column, and a long message cut short with Show more.
 
 ---
 

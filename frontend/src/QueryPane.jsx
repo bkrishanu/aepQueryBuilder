@@ -15,6 +15,7 @@ import { C } from './tokens.js'
 import { cellText, jsonValue, prettyValue, tsvField, toCSV, toJSON, downloadFile, exportFileName } from './cellValues.js'
 import { splitStatements, RUN_SHORTCUT, isQsCancellable, isQueryServiceTarget } from './sqlStatements.js'
 import { copyText } from './clipboard.js'
+import { clipMessage } from './errorText.js'
 import { newerVersionDeployed, NEW_VERSION_MESSAGE } from './appVersion.js'
 // sql-formatter is only needed once someone formats, so it is loaded on first use
 let sqlFormatModule = null
@@ -274,7 +275,8 @@ const QueryPane = forwardRef(function QueryPane({
         if (set.runLimit) addLog('warn', `${tag}: results limited to the first ${plural(set.rows.length, 'row')} — the run reached its total row limit; run fewer large queries at once, or add a LIMIT or WHERE clause.`)
         else if (set.truncated) addLog('warn', `${tag}: results limited to the first ${plural(set.rows.length, 'row')} — add a LIMIT or WHERE clause to narrow them.`)
       }
-      else if (set.status === 'error') addLog('error', `${tag} failed${set.code ? ` [${set.code}]` : ''}: ${set.error}`)
+      // a long message is cut short here; the result panel has all of it
+      else if (set.status === 'error') addLog('error', `${tag} failed${set.code ? ` [${set.code}]` : ''}: ${clipMessage(set.error) ?? set.error}`)
       else if (set.status === 'cancelled') addLog('warn', `${tag} cancelled on the server: ${set.error}`)
       else addLog('warn', `${tag} ${set.error}`)
     })
@@ -312,7 +314,7 @@ const QueryPane = forwardRef(function QueryPane({
       }))
       setExplain(e => e && { loading: false, items })
       const failedCount = items.filter(i => i.status !== 'success').length
-      if (failedCount) items.filter(i => i.status === 'error').forEach(i => addLog('error', `EXPLAIN failed${i.code ? ` [${i.code}]` : ''}: ${i.error}`))
+      if (failedCount) items.filter(i => i.status === 'error').forEach(i => addLog('error', `EXPLAIN failed${i.code ? ` [${i.code}]` : ''}: ${clipMessage(i.error) ?? i.error}`))
       else addLog('info', `Explain plan ready (${done.duration}ms).`)
     } catch (err) {
       if (err.name === 'AbortError') return // dialog closed
@@ -1055,8 +1057,11 @@ function Pager({ first, shown, total, fetched = total, page, pageCount, truncate
   )
 }
 
+// A long message (see clipMessage) is cut short until "Show more".
 export function ErrorPanel({ title, message, code, hint, action, tone = 'error' }) {
   const warn = tone === 'warn'
+  const [full, setFull] = useState(false)
+  const clipped = clipMessage(message)
   return (
     <div role="alert" className={`rounded-lg border px-4 py-3 text-sm ${warn ? 'border-amber-200 bg-amber-50/70' : 'border-rose-200 bg-rose-50/70'}`}>
       <div className="flex items-start gap-2.5">
@@ -1066,7 +1071,17 @@ export function ErrorPanel({ title, message, code, hint, action, tone = 'error' 
             {title}
             {code && <span className="ml-2 font-mono text-[11px] font-normal text-rose-500">SQLSTATE {code}</span>}
           </p>
-          <p className={`mt-0.5 font-mono text-[12px] whitespace-pre-wrap break-words ${warn ? 'text-amber-700' : 'text-rose-700'}`}>{message}</p>
+          <p className={`mt-0.5 font-mono text-[12px] whitespace-pre-wrap break-words ${warn ? 'text-amber-700' : 'text-rose-700'}`}>{clipped && !full ? clipped : message}</p>
+          {clipped && (
+            <button
+              type="button"
+              onClick={() => setFull(f => !f)}
+              aria-expanded={full}
+              className={`mt-1 text-xs font-semibold hover:underline ${warn ? 'text-amber-700' : 'text-rose-700'}`}
+            >
+              {full ? 'Show less' : `Show more (${message.length.toLocaleString()} characters)`}
+            </button>
+          )}
           {hint && <p className="mt-1 text-xs text-rose-600">Hint: {hint}</p>}
         </div>
         {action && <div className="shrink-0">{action}</div>}
